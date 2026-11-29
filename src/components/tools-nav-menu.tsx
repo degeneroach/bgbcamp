@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChevronDown, Wrench, Calculator, NotebookText, Receipt, ListOrdered, Inbox, LineChart } from "lucide-react";
+import { ChevronDown, Wrench, Calculator, NotebookText, Receipt, ListOrdered, Inbox, LineChart, Percent } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,6 +42,12 @@ export function ToolsNavMenu({
           <DropdownMenuItem render={<Link href="/tools/revenue" />} className="h-10 gap-2.5">
             <LineChart className="h-4 w-4" />
             Revenue
+          </DropdownMenuItem>
+        )}
+        {showRevenue && (
+          <DropdownMenuItem render={<Link href="/tools/contribution" />} className="h-10 gap-2.5">
+            <Percent className="h-4 w-4" />
+            Contribution
           </DropdownMenuItem>
         )}
         <DropdownMenuItem render={<Link href="/tools/amazon-margins" />} className="h-10 gap-2.5">

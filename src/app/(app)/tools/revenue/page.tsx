@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireCurrentUser } from "@/lib/current-user";
 import {
@@ -30,9 +31,21 @@ function money(amount: number, currency: string): string {
   }).format(amount);
 }
 
-export default async function RevenuePage() {
+const CHANNELS = [
+  { key: "all", label: "All channels" },
+  { key: "shopify", label: "Shopify" },
+  { key: "amazon", label: "Amazon" },
+] as const;
+
+export default async function RevenuePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ channel?: string }>;
+}) {
+  const { channel } = await searchParams;
   const { role, organization } = await requireCurrentUser();
   if (role !== "owner" && role !== "admin") notFound();
+  const activeChannel = CHANNELS.find((c) => c.key === channel)?.key ?? "all";
 
   // Each source syncs (and fails) independently, so one bad API never
   // blanks the other's numbers.
@@ -80,26 +93,51 @@ export default async function RevenuePage() {
         </p>
       )}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <SourceTile
-          label="NONNA · Shopify"
-          icon={<ShoppingBag className="h-4 w-4" />}
-          configured={shopifyNonnaConfigured()}
-          todayRow={shopToday}
-          yesterdayRow={shopYesterday}
-          notConfiguredHint="Add the Shopify access token in Vercel to connect this store."
-        />
-        <SourceTile
-          label="NONNA · Amazon"
-          icon={<Package className="h-4 w-4" />}
-          configured={amazonNonnaConfigured() || amazonRows.length > 0}
-          todayRow={amazonRows.find((r) => r.date === today)}
-          yesterdayRow={amazonRows.find((r) => r.date === yesterday)}
-          notConfiguredHint="Waiting on the Amazon app keys — this tile lights up once they're in Vercel."
-        />
+      {/* Channel cycle: all / Shopify only / Amazon only */}
+      <div className="flex w-fit overflow-hidden rounded-lg border">
+        {CHANNELS.map((c) => (
+          <Link
+            key={c.key}
+            href={c.key === "all" ? "/tools/revenue" : `/tools/revenue?channel=${c.key}`}
+            className={cn(
+              "px-3 py-1.5 text-xs font-medium transition-colors",
+              activeChannel === c.key
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:bg-muted"
+            )}
+          >
+            {c.label}
+          </Link>
+        ))}
       </div>
 
-      <DailyChart rows={shopRows} />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        {activeChannel !== "amazon" && (
+          <SourceTile
+            label="NONNA · Shopify"
+            icon={<ShoppingBag className="h-4 w-4" />}
+            configured={shopifyNonnaConfigured()}
+            todayRow={shopToday}
+            yesterdayRow={shopYesterday}
+            notConfiguredHint="Add the Shopify access token in Vercel to connect this store."
+          />
+        )}
+        {activeChannel !== "shopify" && (
+          <SourceTile
+            label="NONNA · Amazon"
+            icon={<Package className="h-4 w-4" />}
+            configured={amazonNonnaConfigured() || amazonRows.length > 0}
+            todayRow={amazonRows.find((r) => r.date === today)}
+            yesterdayRow={amazonRows.find((r) => r.date === yesterday)}
+            notConfiguredHint="Waiting on the Amazon app keys — this tile lights up once they're in Vercel."
+          />
+        )}
+      </div>
+
+      {activeChannel !== "amazon" && <DailyChart rows={shopRows} label="Shopify" />}
+      {activeChannel !== "shopify" && amazonRows.length > 0 && (
+        <DailyChart rows={amazonRows} label="Amazon" />
+      )}
     </div>
   );
 }
@@ -175,7 +213,7 @@ function SourceTile({
 
 // Last-14-days bar strip. Totals include tax & shipping, minus refunds
 // already applied to orders.
-function DailyChart({ rows }: { rows: RevenueDaily[] }) {
+function DailyChart({ rows, label = "Shopify" }: { rows: RevenueDaily[]; label?: string }) {
   const days = [...rows]
     .sort((a, b) => a.date.localeCompare(b.date))
     .slice(-14);
@@ -189,7 +227,7 @@ function DailyChart({ rows }: { rows: RevenueDaily[] }) {
     <Card className="gap-3 p-4">
       <div className="flex items-baseline justify-between">
         <span className="text-sm font-medium text-muted-foreground">
-          Shopify · last {days.length} days
+          {label} · last {days.length} days
         </span>
         <span className="text-sm font-medium tabular-nums">{money(total, currency)}</span>
       </div>

@@ -25,8 +25,9 @@ export function amazonNonnaConfigured(): boolean {
 }
 
 // "YYYY-MM-DD" for a date as seen from Vancouver, plus that calendar day's
-// start/end instants in Shopify query format (local time + UTC offset).
-function vancouverDay(daysAgo: number): { date: string; start: string; end: string } {
+// start/end instants in offset format (local time + UTC offset). Also used
+// by the Amazon finances sync.
+export function vancouverDay(daysAgo: number): { date: string; start: string; end: string } {
   const now = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
   const ymd = new Intl.DateTimeFormat("en-CA", { timeZone: TIMEZONE }).format(now);
   const offsetPart = new Intl.DateTimeFormat("en-US", {

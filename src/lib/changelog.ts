@@ -10,6 +10,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-11-29",
+    title: "Contribution dashboard (admin)",
+    items: [
+      "Tools → Contribution: Titan-style CM1/CM2/CM3 for NONNA from real Amazon settlement data — gross → refunds & promos → net revenue → COGS → Amazon fees, with Today/Yesterday/This month/Last month cards and a per-product table. Lights up once the Amazon keys are in Vercel.",
+      "Revenue page: cycle between All channels / Shopify / Amazon.",
+    ],
+  },
+  {
     date: "2026-10-27",
     title: "Multi-currency margins",
     items: [

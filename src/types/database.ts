@@ -123,6 +123,15 @@ export type RevenueDaily = {
   updated_at: string;
 };
 
+export type AmazonFinanceDaily = {
+  id: string;
+  organization_id: string;
+  date: string;
+  /** { totals, bySku } aggregates — see src/lib/amazon-finances.ts */
+  data: Record<string, unknown>;
+  updated_at: string;
+};
+
 export type Task = {
   id: string;
   project_id: string;
@@ -729,6 +738,23 @@ export type Database = {
             columns: ["created_by"];
             isOneToOne: false;
             referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      amazon_finance_daily: {
+        Row: AmazonFinanceDaily;
+        Insert: Partial<AmazonFinanceDaily> & {
+          organization_id: string;
+          date: string;
+        };
+        Update: Partial<AmazonFinanceDaily>;
+        Relationships: [
+          {
+            foreignKeyName: "amazon_finance_daily_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
             referencedColumns: ["id"];
           },
         ];
