@@ -22,14 +22,28 @@ export interface FinanceBucket {
   otherFees: number;
 }
 
+// Ordered-sales numbers (order-date basis — what Titan calls "Sales"),
+// from the Sales API, independent of when Amazon posts the money.
+export interface OrderedBucket {
+  sales: number;
+  units: number;
+  orders: number;
+}
+
 export interface FinanceDay {
   totals: FinanceBucket;
   bySku: Record<string, FinanceBucket>;
+  ordered?: {
+    totals: OrderedBucket;
+    bySku: Record<string, OrderedBucket>;
+  };
 }
 
-export const AMAZON_FINANCE_BACKFILL_DAYS = 30;
+// Covers all of last month even when opened at the end of this one.
+export const AMAZON_FINANCE_BACKFILL_DAYS = 65;
 const SYNC_STALE_MS = 10 * 60 * 1000;
 const REFRESH_WINDOW_DAYS = 3; // re-aggregate recent days (events post late)
+const PRODUCTS_STALE_MS = 24 * 60 * 60 * 1000;
 
 export function emptyBucket(): FinanceBucket {
   return {
@@ -197,7 +211,7 @@ async function fetchFinanceWindow(
   };
 
   let nextToken: string | null = null;
-  for (let page = 0; page < 40; page++) {
+  for (let page = 0; page < 60; page++) {
     const params = new URLSearchParams({ MaxResultsPerPage: "100" });
     if (nextToken) params.set("NextToken", nextToken);
     else {
@@ -232,19 +246,145 @@ async function fetchFinanceWindow(
   return days;
 }
 
+// SKU -> ASIN/title from FBA inventory, plus a product image: Catalog Items
+// first, Amazon's legacy by-ASIN image host as fallback. Runs at most daily.
+export async function syncAmazonProducts(organizationId: string): Promise<void> {
+  if (!amazonFinanceConfigured() || !process.env.AMAZON_MARKETPLACE_ID) return;
+  const admin = createAdminClient();
+
+  const { data: existing } = await admin
+    .from("amazon_products")
+    .select("sku, updated_at")
+    .eq("organization_id", organizationId)
+    .order("updated_at", { ascending: false })
+    .limit(1);
+  const latest = (existing ?? [])[0];
+  if (latest && Date.now() - Date.parse(latest.updated_at) < PRODUCTS_STALE_MS) return;
+
+  const token = await lwaAccessToken();
+  const marketplace = process.env.AMAZON_MARKETPLACE_ID;
+
+  const params = new URLSearchParams({
+    granularityType: "Marketplace",
+    granularityId: marketplace,
+    marketplaceIds: marketplace,
+    details: "true",
+  });
+  const res = await fetch(
+    `https://sellingpartnerapi-na.amazon.com/fba/inventory/v1/summaries?${params}`,
+    { headers: { "x-amz-access-token": token }, cache: "no-store" }
+  );
+  if (!res.ok) throw new Error(`Amazon inventory ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const json = await res.json();
+  const summaries: { sellerSku?: string; asin?: string; productName?: string }[] =
+    json?.payload?.inventorySummaries ?? [];
+
+  const now = new Date().toISOString();
+  for (const item of summaries) {
+    const sku = item.sellerSku?.trim();
+    if (!sku) continue;
+    let imageUrl: string | null = null;
+    if (item.asin) {
+      try {
+        const cat = await fetch(
+          `https://sellingpartnerapi-na.amazon.com/catalog/2022-04-01/items/${item.asin}?marketplaceIds=${marketplace}&includedData=images`,
+          { headers: { "x-amz-access-token": token }, cache: "no-store" }
+        );
+        if (cat.ok) {
+          const catJson = await cat.json();
+          const imageList = catJson?.images?.[0]?.images ?? [];
+          const main =
+            imageList.find((i: { variant?: string }) => i.variant === "MAIN") ?? imageList[0];
+          imageUrl = main?.link ?? null;
+        }
+      } catch {
+        // image stays null
+      }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    await admin.from("amazon_products").upsert(
+      {
+        organization_id: organizationId,
+        sku: sku.toUpperCase(),
+        asin: item.asin ?? null,
+        title: item.productName ?? null,
+        image_url: imageUrl,
+        updated_at: now,
+      },
+      { onConflict: "organization_id,sku" }
+    );
+  }
+}
+
+// Ordered sales (order-date basis) via the Sales API — one account-level
+// call plus one per SKU, each returning the whole window day by day.
+async function fetchOrderedWindow(
+  token: string,
+  skus: string[],
+  startIso: string,
+  endIso: string
+): Promise<Map<string, { totals: OrderedBucket; bySku: Record<string, OrderedBucket> }>> {
+  const marketplace = process.env.AMAZON_MARKETPLACE_ID!;
+  const days = new Map<string, { totals: OrderedBucket; bySku: Record<string, OrderedBucket> }>();
+
+  const getMetrics = async (sku: string | null) => {
+    const params = new URLSearchParams({
+      marketplaceIds: marketplace,
+      interval: `${startIso}--${endIso}`,
+      granularity: "Day",
+      granularityTimeZone: "America/Vancouver",
+    });
+    if (sku) params.set("sku", sku);
+    const res = await fetch(
+      `https://sellingpartnerapi-na.amazon.com/sales/v1/orderMetrics?${params}`,
+      { headers: { "x-amz-access-token": token }, cache: "no-store" }
+    );
+    if (!res.ok) throw new Error(`Amazon sales ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    const json = await res.json();
+    for (const m of json?.payload ?? []) {
+      const date = (m.interval ?? "").slice(0, 10);
+      if (!date) continue;
+      let day = days.get(date);
+      if (!day) {
+        day = { totals: { sales: 0, units: 0, orders: 0 }, bySku: {} };
+        days.set(date, day);
+      }
+      const bucket: OrderedBucket = {
+        sales: Math.round(Number(m.totalSales?.amount ?? 0) * 100) / 100,
+        units: m.unitCount ?? 0,
+        orders: m.orderCount ?? 0,
+      };
+      if (sku) day.bySku[sku.toUpperCase()] = bucket;
+      else day.totals = bucket;
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  };
+
+  await getMetrics(null);
+  for (const sku of skus) await getMetrics(sku);
+  return days;
+}
+
 // Refresh-on-view with the usual 10-minute staleness window: first run
-// backfills 30 days, later runs re-aggregate the last 3 (financial events
-// can post a day or two after the order). Throws on API errors.
+// backfills ~2 months, later runs re-aggregate the last 3 days (financial
+// events can post a day or two after the order). Sales headline numbers are
+// order-date based (Titan's basis); fees/refunds are settlement based.
+// Throws on API errors.
 export async function syncAmazonFinances(organizationId: string): Promise<void> {
   if (!amazonFinanceConfigured()) return;
   const admin = createAdminClient();
+
+  try {
+    await syncAmazonProducts(organizationId);
+  } catch (error) {
+    console.error("amazon products sync failed", error);
+  }
 
   const { data: existing } = await admin
     .from("amazon_finance_daily")
     .select("date, updated_at")
     .eq("organization_id", organizationId)
-    .order("date", { ascending: false })
-    .limit(1);
+    .order("date", { ascending: false });
 
   const today = vancouverDay(0);
   const latest = (existing ?? [])[0];
@@ -254,21 +394,41 @@ export async function syncAmazonFinances(organizationId: string): Promise<void> 
     Date.now() - Date.parse(latest.updated_at) < SYNC_STALE_MS;
   if (fresh) return;
 
-  const windowDays = (existing ?? []).length === 0
-    ? AMAZON_FINANCE_BACKFILL_DAYS
-    : REFRESH_WINDOW_DAYS;
+  // Full backfill until the window is actually covered (also upgrades
+  // installs that synced when the window was 30 days).
+  const windowDays =
+    (existing ?? []).length < AMAZON_FINANCE_BACKFILL_DAYS - 5
+      ? AMAZON_FINANCE_BACKFILL_DAYS
+      : REFRESH_WINDOW_DAYS;
   const start = vancouverDay(windowDays - 1).start;
   // PostedBefore must be at least 2 minutes before now.
   const end = new Date(Date.now() - 3 * 60 * 1000).toISOString();
 
-  const days = await fetchFinanceWindow(start, end);
+  const token = await lwaAccessToken();
+  const { data: productRows } = await admin
+    .from("amazon_products")
+    .select("sku")
+    .eq("organization_id", organizationId);
+  const skus = (productRows ?? []).map((p) => p.sku);
+
+  const [days, ordered] = await Promise.all([
+    fetchFinanceWindow(start, end),
+    process.env.AMAZON_MARKETPLACE_ID
+      ? fetchOrderedWindow(token, skus, start, end)
+      : Promise.resolve(new Map<string, { totals: OrderedBucket; bySku: Record<string, OrderedBucket> }>()),
+  ]);
 
   // Upsert every day in the window — including zero days, so a quiet day
   // reads as "synced, nothing sold" rather than "missing".
   const now = new Date().toISOString();
   for (let i = 0; i < windowDays; i++) {
     const day = vancouverDay(i);
-    const data = days.get(day.date) ?? { totals: emptyBucket(), bySku: {} };
+    const finance = days.get(day.date) ?? { totals: emptyBucket(), bySku: {} };
+    const data: FinanceDay = {
+      ...finance,
+      ordered:
+        ordered.get(day.date) ?? { totals: { sales: 0, units: 0, orders: 0 }, bySku: {} },
+    };
     await admin.from("amazon_finance_daily").upsert(
       {
         organization_id: organizationId,
@@ -285,7 +445,7 @@ export async function getFinanceRows(
   organizationId: string
 ): Promise<{ date: string; day: FinanceDay; updated_at: string }[]> {
   const admin = createAdminClient();
-  const since = vancouverDay(60).date;
+  const since = vancouverDay(AMAZON_FINANCE_BACKFILL_DAYS).date;
   const { data } = await admin
     .from("amazon_finance_daily")
     .select("*")

@@ -132,6 +132,16 @@ export type AmazonFinanceDaily = {
   updated_at: string;
 };
 
+export type AmazonProduct = {
+  id: string;
+  organization_id: string;
+  sku: string;
+  asin: string | null;
+  title: string | null;
+  image_url: string | null;
+  updated_at: string;
+};
+
 export type Task = {
   id: string;
   project_id: string;
@@ -738,6 +748,23 @@ export type Database = {
             columns: ["created_by"];
             isOneToOne: false;
             referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      amazon_products: {
+        Row: AmazonProduct;
+        Insert: Partial<AmazonProduct> & {
+          organization_id: string;
+          sku: string;
+        };
+        Update: Partial<AmazonProduct>;
+        Relationships: [
+          {
+            foreignKeyName: "amazon_products_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
             referencedColumns: ["id"];
           },
         ];
