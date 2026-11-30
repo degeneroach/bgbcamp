@@ -24,12 +24,40 @@ export const metadata = {
   title: "Revenue · BGBCamp",
 };
 
+// Always shows which currency it is: "$1,498 CAD", "$1,809 USD".
 function money(amount: number, currency: string): string {
-  return new Intl.NumberFormat("en-CA", {
+  const formatted = new Intl.NumberFormat("en-CA", {
     style: "currency",
     currency,
+    currencyDisplay: "narrowSymbol",
     maximumFractionDigits: amount >= 1000 ? 0 : 2,
   }).format(amount);
+  return `${formatted} ${currency}`;
+}
+
+// Compact axis label: "$16k", "$750".
+function moneyCompact(amount: number): string {
+  if (amount >= 1000) {
+    const k = amount / 1000;
+    return `$${k >= 10 ? Math.round(k) : k.toFixed(1)}k`;
+  }
+  return `$${Math.round(amount)}`;
+}
+
+// Rounds up to a friendly axis maximum (1/2/2.5/5 × 10^n).
+function niceCeil(value: number): number {
+  if (value <= 0) return 100;
+  const pow = Math.pow(10, Math.floor(Math.log10(value)));
+  const n = value / pow;
+  const nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+  return nice * pow;
+}
+
+function dateLabel(date: string): string {
+  return new Date(`${date}T12:00:00`).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+  });
 }
 
 const CHANNELS = [
@@ -43,15 +71,18 @@ const DISPLAY_CURRENCIES = ["Native", "USD", "CAD"] as const;
 export default async function RevenuePage({
   searchParams,
 }: {
-  searchParams: Promise<{ channel?: string; cur?: string }>;
+  searchParams: Promise<{ channel?: string; cur?: string; d?: string }>;
 }) {
-  const { channel, cur } = await searchParams;
+  const { channel, cur, d } = await searchParams;
   const { role, organization } = await requireCurrentUser();
   if (role !== "owner" && role !== "admin") notFound();
   const activeChannel = CHANNELS.find((c) => c.key === channel)?.key ?? "all";
   const displayCur = DISPLAY_CURRENCIES.includes(cur as (typeof DISPLAY_CURRENCIES)[number])
     ? (cur as (typeof DISPLAY_CURRENCIES)[number])
     : "Native";
+  const selectedDay = /^\d{4}-\d{2}-\d{2}$/.test(d ?? "") ? d! : null;
+  // Query-string base so channel/currency/day selections survive each other.
+  const linkParams = `channel=${activeChannel}${displayCur !== "Native" ? `&cur=${displayCur}` : ""}`;
 
   // Live ECB rates for the USD/CAD view toggle.
   let rates: FxRates = FALLBACK_RATES;
@@ -195,12 +226,36 @@ export default async function RevenuePage({
         )}
       </div>
 
+      {selectedDay && (
+        <DayDetailCard
+          day={selectedDay}
+          shopRows={shopRows}
+          amazonRows={amazonRows}
+          displayCurrency={displayCur === "Native" ? null : displayCur}
+          rates={rates}
+          linkParams={linkParams}
+          today={today}
+        />
+      )}
+
+      {activeChannel === "all" && shopRows.length > 0 && amazonRows.length > 0 && (
+        <CombinedChart
+          shopRows={shopRows}
+          amazonRows={amazonRows}
+          displayCurrency={displayCur === "Native" ? "CAD" : displayCur}
+          rates={rates}
+          linkParams={linkParams}
+          selectedDay={selectedDay}
+        />
+      )}
       {activeChannel !== "amazon" && (
         <DailyChart
           rows={shopRows}
           label="Shopify"
           displayCurrency={displayCur === "Native" ? null : displayCur}
           rates={rates}
+          linkParams={linkParams}
+          selectedDay={selectedDay}
         />
       )}
       {activeChannel !== "shopify" && amazonRows.length > 0 && (
@@ -209,6 +264,8 @@ export default async function RevenuePage({
           label="Amazon"
           displayCurrency={displayCur === "Native" ? null : displayCur}
           rates={rates}
+          linkParams={linkParams}
+          selectedDay={selectedDay}
         />
       )}
     </div>
@@ -291,61 +348,324 @@ function SourceTile({
   );
 }
 
-// Last-14-days bar strip. Totals include tax & shipping, minus refunds
-// already applied to orders.
-function DailyChart({
-  rows,
-  label = "Shopify",
-  displayCurrency,
-  rates,
-}: {
-  rows: RevenueDaily[];
-  label?: string;
-  displayCurrency: string | null;
-  rates: FxRates;
-}) {
-  const raw = [...rows].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
-  if (raw.length === 0) return null;
 
+interface ChartDay {
+  date: string;
+  revenue: number;
+  orders: number;
+}
+
+// Last-14-days bar chart: y-axis on the right, faint gridlines across,
+// hover tooltips with the currency spelled out, and clickable days.
+function BarChart({
+  title,
+  days,
+  currency,
+  note,
+  linkParams,
+  selectedDay,
+}: {
+  title: string;
+  days: ChartDay[];
+  currency: string;
+  note?: string;
+  linkParams: string;
+  selectedDay: string | null;
+}) {
+  if (days.length === 0) return null;
+  const max = niceCeil(Math.max(...days.map((d) => d.revenue), 1));
+  const total = days.reduce((sum, d) => sum + d.revenue, 0);
+
+  return (
+    <Card className="gap-2 p-4">
+      <div className="flex items-baseline justify-between">
+        <span className="text-sm font-medium text-muted-foreground">{title}</span>
+        <span className="text-sm font-semibold tabular-nums">{money(total, currency)}</span>
+      </div>
+      <div className="flex gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="relative h-44">
+            {/* Faint gridlines all the way across */}
+            {[1, 0.75, 0.5, 0.25].map((f) => (
+              <div
+                key={f}
+                className="absolute inset-x-0 border-t border-border/40"
+                style={{ bottom: `${f * 100}%` }}
+                aria-hidden
+              />
+            ))}
+            <div className="absolute inset-x-0 bottom-0 border-t border-border" aria-hidden />
+            <div className="absolute inset-0 flex items-end gap-1.5">
+              {days.map((d) => {
+                const selected = selectedDay === d.date;
+                return (
+                  <Link
+                    key={d.date}
+                    href={`/tools/revenue?${linkParams}&d=${d.date}`}
+                    scroll={false}
+                    className="group relative flex h-full flex-1 items-end"
+                  >
+                    <div
+                      className={cn(
+                        "w-full rounded-t-sm transition-colors",
+                        selected
+                          ? "bg-primary ring-2 ring-primary/50"
+                          : "bg-primary/70 group-hover:bg-primary"
+                      )}
+                      style={{
+                        height: `${Math.max((d.revenue / max) * 100, d.revenue > 0 ? 1.5 : 0)}%`,
+                      }}
+                    />
+                    <div className="pointer-events-none absolute left-1/2 top-1 z-10 hidden -translate-x-1/2 whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-[11px] shadow-md group-hover:block">
+                      <div className="font-semibold tabular-nums">{money(d.revenue, currency)}</div>
+                      <div className="text-muted-foreground">
+                        {dateLabel(d.date)} · {d.orders} {d.orders === 1 ? "order" : "orders"}
+                      </div>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+          <div className="mt-1 flex gap-1.5">
+            {days.map((d) => (
+              <span
+                key={d.date}
+                className={cn(
+                  "flex-1 text-center text-[9px] tabular-nums",
+                  selectedDay === d.date
+                    ? "font-semibold text-primary"
+                    : "text-muted-foreground/60"
+                )}
+              >
+                {d.date.slice(8)}
+              </span>
+            ))}
+          </div>
+        </div>
+        {/* Y-axis labels on the far side */}
+        <div className="relative h-44 w-12 shrink-0 text-right text-[10px] tabular-nums text-muted-foreground">
+          {[1, 0.5].map((f) => (
+            <span
+              key={f}
+              className="absolute right-0 translate-y-1/2"
+              style={{ bottom: `${f * 100}%` }}
+            >
+              {moneyCompact(max * f)}
+            </span>
+          ))}
+          <span className="absolute bottom-0 right-0">$0</span>
+        </div>
+      </div>
+      <p className="text-[11px] text-muted-foreground/70">
+        {note ??
+          "What customers paid (incl. tax & shipping), excluding test and cancelled orders. Days roll over at midnight Pacific. Click a day for its breakdown."}
+      </p>
+    </Card>
+  );
+}
+
+function toChartDays(
+  rows: RevenueDaily[],
+  displayCurrency: string | null,
+  rates: FxRates
+): { days: ChartDay[]; currency: string } {
+  const raw = [...rows].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
+  const currency = displayCurrency ?? raw[raw.length - 1]?.currency ?? "CAD";
   const days = raw.map((d) => ({
-    ...d,
+    date: d.date,
+    orders: d.orders,
     revenue: displayCurrency
       ? convertCurrency(d.revenue, d.currency, displayCurrency, rates)
       : d.revenue,
   }));
-  const currency = displayCurrency ?? raw[raw.length - 1].currency;
-  const max = Math.max(...days.map((d) => d.revenue), 1);
-  const total = days.reduce((sum, d) => sum + d.revenue, 0);
+  return { days, currency };
+}
+
+function DailyChart({
+  rows,
+  label,
+  displayCurrency,
+  rates,
+  linkParams,
+  selectedDay,
+}: {
+  rows: RevenueDaily[];
+  label: string;
+  displayCurrency: string | null;
+  rates: FxRates;
+  linkParams: string;
+  selectedDay: string | null;
+}) {
+  const { days, currency } = toChartDays(rows, displayCurrency, rates);
+  if (days.length === 0) return null;
+  return (
+    <BarChart
+      title={`${label} · last ${days.length} days (${currency})`}
+      days={days}
+      currency={currency}
+      linkParams={linkParams}
+      selectedDay={selectedDay}
+    />
+  );
+}
+
+// Shopify + Amazon summed per day in one currency.
+function CombinedChart({
+  shopRows,
+  amazonRows,
+  displayCurrency,
+  rates,
+  linkParams,
+  selectedDay,
+}: {
+  shopRows: RevenueDaily[];
+  amazonRows: RevenueDaily[];
+  displayCurrency: string;
+  rates: FxRates;
+  linkParams: string;
+  selectedDay: string | null;
+}) {
+  const byDate = new Map<string, ChartDay>();
+  for (const row of [...shopRows, ...amazonRows]) {
+    const existing = byDate.get(row.date) ?? { date: row.date, revenue: 0, orders: 0 };
+    existing.revenue += convertCurrency(row.revenue, row.currency, displayCurrency, rates);
+    existing.orders += row.orders;
+    byDate.set(row.date, existing);
+  }
+  const days = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
+  if (days.length === 0) return null;
+  return (
+    <BarChart
+      title={`All channels · last ${days.length} days (${displayCurrency})`}
+      days={days}
+      currency={displayCurrency}
+      linkParams={linkParams}
+      selectedDay={selectedDay}
+      note={`Shopify + Amazon combined, converted to ${displayCurrency} at the ECB daily rate. Click a day for its breakdown.`}
+    />
+  );
+}
+
+// Breakdown card for one clicked day, with prev/next day cycling.
+function DayDetailCard({
+  day,
+  shopRows,
+  amazonRows,
+  displayCurrency,
+  rates,
+  linkParams,
+  today,
+}: {
+  day: string;
+  shopRows: RevenueDaily[];
+  amazonRows: RevenueDaily[];
+  displayCurrency: string | null;
+  rates: FxRates;
+  linkParams: string;
+  today: string;
+}) {
+  const shop = shopRows.find((r) => r.date === day);
+  const amazon = amazonRows.find((r) => r.date === day);
+  const totalCur = displayCurrency ?? "CAD";
+  const total =
+    (shop ? convertCurrency(shop.revenue, shop.currency, totalCur, rates) : 0) +
+    (amazon ? convertCurrency(amazon.revenue, amazon.currency, totalCur, rates) : 0);
+  const totalOrders = (shop?.orders ?? 0) + (amazon?.orders ?? 0);
+
+  const shift = (base: string, deltaDays: number) => {
+    const d = new Date(`${base}T12:00:00`);
+    d.setDate(d.getDate() + deltaDays);
+    return d.toISOString().slice(0, 10);
+  };
+  const prev = shift(day, -1);
+  const next = shift(day, 1);
+
+  const line = (row: RevenueDaily | undefined, label: string) => {
+    if (!row || row.revenue === 0) {
+      return (
+        <div key={label} className="flex items-baseline justify-between text-sm">
+          <span className="text-muted-foreground">{label}</span>
+          <span className="tabular-nums text-muted-foreground/60">
+            {row ? money(0, row.currency) : "no data"}
+          </span>
+        </div>
+      );
+    }
+    const converted = displayCurrency
+      ? convertCurrency(row.revenue, row.currency, displayCurrency, rates)
+      : row.revenue;
+    const cur = displayCurrency ?? row.currency;
+    return (
+      <div key={label} className="flex items-baseline justify-between text-sm">
+        <span className="text-muted-foreground">
+          {label}
+          <span className="ml-2 text-xs text-muted-foreground/60">
+            {row.orders} {row.orders === 1 ? "order" : "orders"}
+          </span>
+        </span>
+        <span className="font-medium tabular-nums">{money(converted, cur)}</span>
+      </div>
+    );
+  };
 
   return (
-    <Card className="gap-3 p-4">
-      <div className="flex items-baseline justify-between">
-        <span className="text-sm font-medium text-muted-foreground">
-          {label} · last {days.length} days
+    <Card className="gap-2.5 p-4">
+      <div className="flex items-center justify-between">
+        <span className="text-sm font-medium">
+          {new Date(`${day}T12:00:00`).toLocaleString("en-US", {
+            weekday: "long",
+            month: "long",
+            day: "numeric",
+            year: "numeric",
+          })}
         </span>
-        <span className="text-sm font-medium tabular-nums">{money(total, currency)}</span>
-      </div>
-      <div className="flex h-28 items-end gap-1.5">
-        {days.map((d) => (
-          <div
-            key={d.date}
-            className="group flex min-w-0 flex-1 flex-col items-center gap-1 self-stretch justify-end"
-            title={`${d.date}: ${money(d.revenue, currency)} · ${d.orders} orders`}
+        <div className="flex items-center gap-1">
+          <Link
+            href={`/tools/revenue?${linkParams}&d=${prev}`}
+            scroll={false}
+            className="rounded-md border px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            aria-label="Previous day"
           >
-            <div
-              className="w-full rounded-t-sm bg-primary/70 transition-colors group-hover:bg-primary"
-              style={{ height: `${Math.max(3, (d.revenue / max) * 100)}%` }}
-            />
-            <span className="text-[9px] tabular-nums text-muted-foreground/60">
-              {d.date.slice(8)}
-            </span>
-          </div>
-        ))}
+            ← {dateLabel(prev)}
+          </Link>
+          {next <= today && (
+            <Link
+              href={`/tools/revenue?${linkParams}&d=${next}`}
+              scroll={false}
+              className="rounded-md border px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+              aria-label="Next day"
+            >
+              {dateLabel(next)} →
+            </Link>
+          )}
+          <Link
+            href={`/tools/revenue?${linkParams}`}
+            scroll={false}
+            className="ml-1 rounded-md border px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            aria-label="Close day view"
+          >
+            ✕
+          </Link>
+        </div>
       </div>
-      <p className="text-xs text-muted-foreground/70">
-        Totals are what customers paid (incl. tax &amp; shipping), excluding test and
-        cancelled orders. Days roll over at midnight Pacific.
-      </p>
+      {line(shop, "NONNA · Shopify")}
+      {line(amazon, "NONNA · Amazon")}
+      <div className="flex items-baseline justify-between border-t pt-2">
+        <span className="text-sm font-semibold">
+          Total
+          <span className="ml-2 text-xs font-normal text-muted-foreground">
+            {totalOrders} orders
+          </span>
+        </span>
+        <span className="text-lg font-semibold tabular-nums">{money(total, totalCur)}</span>
+      </div>
+      {!displayCurrency && (
+        <p className="text-[11px] text-muted-foreground/70">
+          Total converted to CAD at the ECB daily rate; switch the currency toggle to view
+          everything in USD or CAD.
+        </p>
+      )}
     </Card>
   );
 }
