@@ -24,6 +24,9 @@ export const metadata = {
   title: "Revenue · BGBCamp",
 };
 
+// First sync after this release backfills a year of orders per channel.
+export const maxDuration = 60;
+
 // Always shows which currency it is: "$1,498 CAD", "$1,809 USD".
 function money(amount: number, currency: string): string {
   const formatted = new Intl.NumberFormat("en-CA", {
@@ -68,12 +71,19 @@ const CHANNELS = [
 
 const DISPLAY_CURRENCIES = ["Native", "USD", "CAD"] as const;
 
+const RANGES = [
+  { key: "14", label: "14 days", days: 14 },
+  { key: "30", label: "30 days", days: 30 },
+  { key: "90", label: "Quarter", days: 90 },
+  { key: "365", label: "Year", days: 365 },
+] as const;
+
 export default async function RevenuePage({
   searchParams,
 }: {
-  searchParams: Promise<{ channel?: string; cur?: string; d?: string }>;
+  searchParams: Promise<{ channel?: string; cur?: string; d?: string; range?: string }>;
 }) {
-  const { channel, cur, d } = await searchParams;
+  const { channel, cur, d, range } = await searchParams;
   const { role, organization } = await requireCurrentUser();
   if (role !== "owner" && role !== "admin") notFound();
   const activeChannel = CHANNELS.find((c) => c.key === channel)?.key ?? "all";
@@ -81,8 +91,10 @@ export default async function RevenuePage({
     ? (cur as (typeof DISPLAY_CURRENCIES)[number])
     : "Native";
   const selectedDay = /^\d{4}-\d{2}-\d{2}$/.test(d ?? "") ? d! : null;
-  // Query-string base so channel/currency/day selections survive each other.
-  const linkParams = `channel=${activeChannel}${displayCur !== "Native" ? `&cur=${displayCur}` : ""}`;
+  const activeRange = RANGES.find((r) => r.key === range) ?? RANGES[0];
+  // Query-string base so channel/currency/range/day selections survive
+  // each other.
+  const linkParams = `channel=${activeChannel}${displayCur !== "Native" ? `&cur=${displayCur}` : ""}${activeRange.key !== "14" ? `&range=${activeRange.key}` : ""}`;
 
   // Live ECB rates for the USD/CAD view toggle.
   let rates: FxRates = FALLBACK_RATES;
@@ -181,6 +193,22 @@ export default async function RevenuePage({
             </Link>
           ))}
         </div>
+        <div className="flex w-fit overflow-hidden rounded-lg border">
+          {RANGES.map((r) => (
+            <Link
+              key={r.key}
+              href={`/tools/revenue?channel=${activeChannel}${displayCur !== "Native" ? `&cur=${displayCur}` : ""}${r.key !== "14" ? `&range=${r.key}` : ""}`}
+              className={cn(
+                "px-3 py-1.5 text-xs font-medium transition-colors",
+                activeRange.key === r.key
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-muted"
+              )}
+            >
+              {r.label}
+            </Link>
+          ))}
+        </div>
         {displayCur !== "Native" && (
           <span className="text-[11px] text-muted-foreground">
             1 USD = {convertCurrency(1, "USD", "CAD", rates).toFixed(4)} CAD (ECB daily)
@@ -246,6 +274,7 @@ export default async function RevenuePage({
           rates={rates}
           linkParams={linkParams}
           selectedDay={selectedDay}
+          rangeDays={activeRange.days}
         />
       )}
       {activeChannel !== "amazon" && (
@@ -256,6 +285,7 @@ export default async function RevenuePage({
           rates={rates}
           linkParams={linkParams}
           selectedDay={selectedDay}
+          rangeDays={activeRange.days}
         />
       )}
       {activeChannel !== "shopify" && amazonRows.length > 0 && (
@@ -266,6 +296,7 @@ export default async function RevenuePage({
           rates={rates}
           linkParams={linkParams}
           selectedDay={selectedDay}
+          rangeDays={activeRange.days}
         />
       )}
     </div>
@@ -357,6 +388,44 @@ interface ChartDay {
 
 // Last-14-days bar chart: y-axis on the right, faint gridlines across,
 // hover tooltips with the currency spelled out, and clickable days.
+type Granularity = "day" | "week" | "month";
+
+function granularityFor(rangeDays: number): Granularity {
+  return rangeDays <= 30 ? "day" : rangeDays <= 90 ? "week" : "month";
+}
+
+// Quarter buckets by week (Mondays), year by month — 365 daily slivers
+// would be unreadable.
+function bucketDays(days: ChartDay[], granularity: Granularity): ChartDay[] {
+  if (granularity === "day") return days;
+  const map = new Map<string, ChartDay>();
+  for (const d of days) {
+    let key: string;
+    if (granularity === "week") {
+      const dt = new Date(`${d.date}T12:00:00`);
+      dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
+      key = dt.toISOString().slice(0, 10);
+    } else {
+      key = `${d.date.slice(0, 7)}-01`;
+    }
+    const bucket = map.get(key) ?? { date: key, revenue: 0, orders: 0 };
+    bucket.revenue += d.revenue;
+    bucket.orders += d.orders;
+    map.set(key, bucket);
+  }
+  return [...map.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function rangeTitle(rangeDays: number): string {
+  if (rangeDays === 90) return "last quarter";
+  if (rangeDays === 365) return "last year";
+  return `last ${rangeDays} days`;
+}
+
+function monthLabel(date: string): string {
+  return new Date(`${date}T12:00:00`).toLocaleString("en-US", { month: "short" });
+}
+
 function BarChart({
   title,
   days,
@@ -364,6 +433,7 @@ function BarChart({
   note,
   linkParams,
   selectedDay,
+  granularity = "day",
 }: {
   title: string;
   days: ChartDay[];
@@ -371,10 +441,21 @@ function BarChart({
   note?: string;
   linkParams: string;
   selectedDay: string | null;
+  granularity?: Granularity;
 }) {
   if (days.length === 0) return null;
   const max = niceCeil(Math.max(...days.map((d) => d.revenue), 1));
   const total = days.reduce((sum, d) => sum + d.revenue, 0);
+  const clickable = granularity === "day";
+  const labelStep = Math.max(1, Math.ceil(days.length / 16));
+  const xLabel = (date: string) =>
+    granularity === "month" ? monthLabel(date) : granularity === "week" ? dateLabel(date) : date.slice(8);
+  const tooltipLabel = (date: string) =>
+    granularity === "month"
+      ? new Date(`${date}T12:00:00`).toLocaleString("en-US", { month: "long", year: "numeric" })
+      : granularity === "week"
+        ? `Week of ${dateLabel(date)}`
+        : dateLabel(date);
 
   return (
     <Card className="gap-2 p-4">
@@ -395,16 +476,11 @@ function BarChart({
               />
             ))}
             <div className="absolute inset-x-0 bottom-0 border-t border-border" aria-hidden />
-            <div className="absolute inset-0 flex items-end gap-1.5">
+            <div className="absolute inset-0 flex items-end gap-1">
               {days.map((d) => {
-                const selected = selectedDay === d.date;
-                return (
-                  <Link
-                    key={d.date}
-                    href={`/tools/revenue?${linkParams}&d=${d.date}`}
-                    scroll={false}
-                    className="group relative flex h-full flex-1 items-end"
-                  >
+                const selected = clickable && selectedDay === d.date;
+                const bar = (
+                  <>
                     <div
                       className={cn(
                         "w-full rounded-t-sm transition-colors",
@@ -419,26 +495,40 @@ function BarChart({
                     <div className="pointer-events-none absolute left-1/2 top-1 z-10 hidden -translate-x-1/2 whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-[11px] shadow-md group-hover:block">
                       <div className="font-semibold tabular-nums">{money(d.revenue, currency)}</div>
                       <div className="text-muted-foreground">
-                        {dateLabel(d.date)} · {d.orders} {d.orders === 1 ? "order" : "orders"}
+                        {tooltipLabel(d.date)} · {d.orders} {d.orders === 1 ? "order" : "orders"}
                       </div>
                     </div>
+                  </>
+                );
+                return clickable ? (
+                  <Link
+                    key={d.date}
+                    href={`/tools/revenue?${linkParams}&d=${d.date}`}
+                    scroll={false}
+                    className="group relative flex h-full flex-1 items-end"
+                  >
+                    {bar}
                   </Link>
+                ) : (
+                  <div key={d.date} className="group relative flex h-full flex-1 items-end">
+                    {bar}
+                  </div>
                 );
               })}
             </div>
           </div>
-          <div className="mt-1 flex gap-1.5">
-            {days.map((d) => (
+          <div className="mt-1 flex gap-1">
+            {days.map((d, i) => (
               <span
                 key={d.date}
                 className={cn(
-                  "flex-1 text-center text-[9px] tabular-nums",
-                  selectedDay === d.date
+                  "flex-1 overflow-hidden text-center text-[9px] tabular-nums",
+                  clickable && selectedDay === d.date
                     ? "font-semibold text-primary"
                     : "text-muted-foreground/60"
                 )}
               >
-                {d.date.slice(8)}
+                {i % labelStep === 0 ? xLabel(d.date) : " "}
               </span>
             ))}
           </div>
@@ -468,9 +558,10 @@ function BarChart({
 function toChartDays(
   rows: RevenueDaily[],
   displayCurrency: string | null,
-  rates: FxRates
+  rates: FxRates,
+  rangeDays: number
 ): { days: ChartDay[]; currency: string } {
-  const raw = [...rows].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
+  const raw = [...rows].sort((a, b) => a.date.localeCompare(b.date)).slice(-rangeDays);
   const currency = displayCurrency ?? raw[raw.length - 1]?.currency ?? "CAD";
   const days = raw.map((d) => ({
     date: d.date,
@@ -489,6 +580,7 @@ function DailyChart({
   rates,
   linkParams,
   selectedDay,
+  rangeDays,
 }: {
   rows: RevenueDaily[];
   label: string;
@@ -496,16 +588,19 @@ function DailyChart({
   rates: FxRates;
   linkParams: string;
   selectedDay: string | null;
+  rangeDays: number;
 }) {
-  const { days, currency } = toChartDays(rows, displayCurrency, rates);
+  const { days, currency } = toChartDays(rows, displayCurrency, rates, rangeDays);
   if (days.length === 0) return null;
+  const granularity = granularityFor(rangeDays);
   return (
     <BarChart
-      title={`${label} · last ${days.length} days (${currency})`}
-      days={days}
+      title={`${label} · ${rangeTitle(rangeDays)} (${currency})`}
+      days={bucketDays(days, granularity)}
       currency={currency}
       linkParams={linkParams}
       selectedDay={selectedDay}
+      granularity={granularity}
     />
   );
 }
@@ -518,6 +613,7 @@ function CombinedChart({
   rates,
   linkParams,
   selectedDay,
+  rangeDays,
 }: {
   shopRows: RevenueDaily[];
   amazonRows: RevenueDaily[];
@@ -525,6 +621,7 @@ function CombinedChart({
   rates: FxRates;
   linkParams: string;
   selectedDay: string | null;
+  rangeDays: number;
 }) {
   const byDate = new Map<string, ChartDay>();
   for (const row of [...shopRows, ...amazonRows]) {
@@ -533,16 +630,20 @@ function CombinedChart({
     existing.orders += row.orders;
     byDate.set(row.date, existing);
   }
-  const days = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
+  const days = [...byDate.values()]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(-rangeDays);
   if (days.length === 0) return null;
+  const granularity = granularityFor(rangeDays);
   return (
     <BarChart
-      title={`All channels · last ${days.length} days (${displayCurrency})`}
-      days={days}
+      title={`All channels · ${rangeTitle(rangeDays)} (${displayCurrency})`}
+      days={bucketDays(days, granularity)}
       currency={displayCurrency}
       linkParams={linkParams}
       selectedDay={selectedDay}
-      note={`Shopify + Amazon combined, converted to ${displayCurrency} at the ECB daily rate. Click a day for its breakdown.`}
+      granularity={granularity}
+      note={`Shopify + Amazon combined, converted to ${displayCurrency} at the ECB daily rate.${granularity === "day" ? " Click a day for its breakdown." : ""}`}
     />
   );
 }

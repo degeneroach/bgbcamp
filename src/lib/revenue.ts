@@ -9,7 +9,9 @@ export const AMAZON_NONNA_SOURCE = "amazon_nonna";
 
 const TIMEZONE = "America/Vancouver";
 const SYNC_STALE_MS = 10 * 60 * 1000; // live-refresh today at most every 10 min
-const BACKFILL_DAYS = 30;
+// A full year, so the Revenue charts can show 30 days / quarter / year.
+export const REVENUE_BACKFILL_DAYS = 365;
+const BACKFILL_DAYS = REVENUE_BACKFILL_DAYS;
 
 export interface ShopifyAuth {
   domain: string;
@@ -75,23 +77,22 @@ interface DayTotal {
   currency: string;
 }
 
-// Sums one Vancouver calendar day of real (non-test, non-cancelled) orders
-// via the Admin GraphQL API. Totals are what customers paid, incl. tax and
-// shipping, minus refunds Shopify has already applied to the order total.
-async function fetchShopifyDay(
+// Fetches all real (non-test, non-cancelled) orders in a created_at window
+// via the Admin GraphQL API and buckets them per Vancouver day. Totals are
+// what customers paid, incl. tax and shipping, minus refunds Shopify has
+// already applied to the order total.
+async function fetchShopifyWindow(
   auth: ShopifyAuth,
-  start: string,
-  end: string
-): Promise<DayTotal> {
+  startIso: string,
+  endIso: string
+): Promise<Map<string, DayTotal>> {
   const { domain, token } = auth;
-  const query = `created_at:>='${start}' AND created_at:<'${end}'`;
-
-  let revenue = 0;
-  let orders = 0;
-  let currency = "CAD";
+  const query = `created_at:>='${startIso}' AND created_at:<'${endIso}'`;
+  const dayOf = new Intl.DateTimeFormat("en-CA", { timeZone: TIMEZONE });
+  const days = new Map<string, DayTotal>();
   let after: string | null = null;
 
-  for (let page = 0; page < 5; page++) {
+  for (let page = 0; page < 80; page++) {
     const res: Response = await fetch(`https://${domain}/admin/api/2025-07/graphql.json`, {
       method: "POST",
       headers: {
@@ -100,12 +101,13 @@ async function fetchShopifyDay(
       },
       body: JSON.stringify({
         query: `
-          query DayOrders($q: String!, $after: String) {
+          query WindowOrders($q: String!, $after: String) {
             orders(first: 250, query: $q, after: $after) {
               pageInfo { hasNextPage endCursor }
               nodes {
                 test
                 cancelledAt
+                createdAt
                 currentTotalPriceSet { shopMoney { amount currencyCode } }
               }
             }
@@ -120,23 +122,31 @@ async function fetchShopifyDay(
 
     const conn = json.data.orders;
     for (const node of conn.nodes) {
-      if (node.test || node.cancelledAt) continue;
+      if (node.test || node.cancelledAt || !node.createdAt) continue;
       const money = node.currentTotalPriceSet?.shopMoney;
       if (!money) continue;
-      revenue += parseFloat(money.amount);
-      orders += 1;
-      currency = money.currencyCode ?? currency;
+      const date = dayOf.format(new Date(node.createdAt));
+      const day = days.get(date) ?? { revenue: 0, orders: 0, currency: "CAD" };
+      day.revenue += parseFloat(money.amount);
+      day.orders += 1;
+      day.currency = money.currencyCode ?? day.currency;
+      days.set(date, day);
     }
     if (!conn.pageInfo.hasNextPage) break;
     after = conn.pageInfo.endCursor;
+    await new Promise((r) => setTimeout(r, 120));
   }
 
-  return { revenue: Math.round(revenue * 100) / 100, orders, currency };
+  for (const day of days.values()) {
+    day.revenue = Math.round(day.revenue * 100) / 100;
+  }
+  return days;
 }
 
-// Refreshes today + yesterday (yesterday so late-evening orders get their
-// final number), and backfills ~30 days the first time the source syncs.
-// Throws on Shopify errors — callers decide how loudly to surface that.
+// Refreshes the last few days on view (late-evening orders get their final
+// number), and backfills a year the first time the source syncs — or when
+// an install from the shorter-window era needs upgrading. Throws on Shopify
+// errors — callers decide how loudly to surface that.
 export async function syncShopifyNonna(organizationId: string): Promise<void> {
   const auth = await getShopifyAuth(organizationId);
   if (!auth) return;
@@ -148,19 +158,24 @@ export async function syncShopifyNonna(organizationId: string): Promise<void> {
     .eq("organization_id", organizationId)
     .eq("source", SHOPIFY_NONNA_SOURCE)
     .order("date", { ascending: false })
-    .limit(2);
+    .range(0, 999);
 
   const today = vancouverDay(0);
   const todayRow = (existing ?? []).find((r) => r.date === today.date);
   const fresh = todayRow && Date.now() - Date.parse(todayRow.updated_at) < SYNC_STALE_MS;
   if (fresh) return;
 
-  const days = (existing ?? []).length === 0
-    ? Array.from({ length: BACKFILL_DAYS }, (_, i) => vancouverDay(i))
-    : [today, vancouverDay(1)];
+  const windowDays =
+    (existing ?? []).length < BACKFILL_DAYS - 10 ? BACKFILL_DAYS : 3;
+  const start = vancouverDay(windowDays - 1).start;
+  const end = vancouverDay(0).end;
+  const days = await fetchShopifyWindow(auth, start, end);
+  const defaultCurrency = days.values().next().value?.currency ?? "CAD";
 
-  for (const day of days) {
-    const total = await fetchShopifyDay(auth, day.start, day.end);
+  const now = new Date().toISOString();
+  for (let i = 0; i < windowDays; i++) {
+    const day = vancouverDay(i);
+    const total = days.get(day.date) ?? { revenue: 0, orders: 0, currency: defaultCurrency };
     await admin.from("revenue_daily").upsert(
       {
         organization_id: organizationId,
@@ -169,7 +184,7 @@ export async function syncShopifyNonna(organizationId: string): Promise<void> {
         revenue: total.revenue,
         orders: total.orders,
         currency: total.currency,
-        updated_at: new Date().toISOString(),
+        updated_at: now,
       },
       { onConflict: "organization_id,date,source" }
     );
@@ -206,36 +221,42 @@ export async function syncAmazonNonna(organizationId: string): Promise<void> {
     .eq("organization_id", organizationId)
     .eq("source", AMAZON_NONNA_SOURCE)
     .order("date", { ascending: false })
-    .limit(2);
+    .range(0, 999);
 
   const today = vancouverDay(0);
   const todayRow = (existing ?? []).find((r) => r.date === today.date);
   const fresh = todayRow && Date.now() - Date.parse(todayRow.updated_at) < SYNC_STALE_MS;
   if (fresh) return;
 
-  const windowDays = (existing ?? []).length === 0 ? BACKFILL_DAYS : 2;
-  const start = vancouverDay(windowDays - 1).start;
-  const end = today.end;
+  const windowDays =
+    (existing ?? []).length < BACKFILL_DAYS - 10 ? BACKFILL_DAYS : 2;
   const token = await lwaAccessToken();
 
-  const params = new URLSearchParams({
-    marketplaceIds: process.env.AMAZON_MARKETPLACE_ID!,
-    interval: `${start}--${end}`,
-    granularity: "Day",
-    granularityTimeZone: TIMEZONE,
-  });
-  const res = await fetch(
-    `https://sellingpartnerapi-na.amazon.com/sales/v1/orderMetrics?${params}`,
-    { headers: { "x-amz-access-token": token }, cache: "no-store" }
-  );
-  if (!res.ok) throw new Error(`Amazon ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const json = await res.json();
-
+  // The Sales API window goes in ~120-day chunks to stay well inside its
+  // interval limits.
   const metrics: {
     interval: string;
     orderCount: number;
     totalSales: { amount: string | number; currencyCode: string };
-  }[] = json.payload ?? [];
+  }[] = [];
+  for (let offset = windowDays - 1; offset >= 0; offset -= 120) {
+    const chunkStart = vancouverDay(offset).start;
+    const chunkEnd = offset >= 120 ? vancouverDay(offset - 119).end : today.end;
+    const params = new URLSearchParams({
+      marketplaceIds: process.env.AMAZON_MARKETPLACE_ID!,
+      interval: `${chunkStart}--${chunkEnd}`,
+      granularity: "Day",
+      granularityTimeZone: TIMEZONE,
+    });
+    const res = await fetch(
+      `https://sellingpartnerapi-na.amazon.com/sales/v1/orderMetrics?${params}`,
+      { headers: { "x-amz-access-token": token }, cache: "no-store" }
+    );
+    if (!res.ok) throw new Error(`Amazon ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    const json = await res.json();
+    metrics.push(...(json.payload ?? []));
+    await new Promise((r) => setTimeout(r, 300));
+  }
 
   for (const m of metrics) {
     const date = m.interval.slice(0, 10);
