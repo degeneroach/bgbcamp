@@ -382,7 +382,7 @@ export async function syncAmazonFinances(organizationId: string): Promise<void> 
 
   const { data: existing } = await admin
     .from("amazon_finance_daily")
-    .select("date, updated_at")
+    .select("date, updated_at, data")
     .eq("organization_id", organizationId)
     .order("date", { ascending: false });
 
@@ -394,10 +394,20 @@ export async function syncAmazonFinances(organizationId: string): Promise<void> 
     Date.now() - Date.parse(latest.updated_at) < SYNC_STALE_MS;
   if (fresh) return;
 
-  // Full backfill until the window is actually covered (also upgrades
-  // installs that synced when the window was 30 days).
+  const { data: productRows } = await admin
+    .from("amazon_products")
+    .select("sku")
+    .eq("organization_id", organizationId);
+  const skus = (productRows ?? []).map((p) => p.sku);
+
+  // Full backfill until the window is actually covered — also upgrades
+  // installs synced on the old 30-day window, and self-heals installs that
+  // synced before per-SKU ordered data (or the products table) existed.
+  const latestDay = latest?.data as unknown as FinanceDay | undefined;
+  const missingOrdered =
+    skus.length > 0 && Object.keys(latestDay?.ordered?.bySku ?? {}).length === 0;
   const windowDays =
-    (existing ?? []).length < AMAZON_FINANCE_BACKFILL_DAYS - 5
+    (existing ?? []).length < AMAZON_FINANCE_BACKFILL_DAYS - 5 || missingOrdered
       ? AMAZON_FINANCE_BACKFILL_DAYS
       : REFRESH_WINDOW_DAYS;
   const start = vancouverDay(windowDays - 1).start;
@@ -405,11 +415,6 @@ export async function syncAmazonFinances(organizationId: string): Promise<void> 
   const end = new Date(Date.now() - 3 * 60 * 1000).toISOString();
 
   const token = await lwaAccessToken();
-  const { data: productRows } = await admin
-    .from("amazon_products")
-    .select("sku")
-    .eq("organization_id", organizationId);
-  const skus = (productRows ?? []).map((p) => p.sku);
 
   const [days, ordered] = await Promise.all([
     fetchFinanceWindow(start, end),
