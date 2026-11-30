@@ -96,7 +96,7 @@ export function PostCard({
               onClick={() =>
                 copyShareLink(`${window.location.origin}/board#post-${post.id}`)
               }
-              className="rounded-md p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover/post:opacity-100"
+              className="rounded-md p-1.5 text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground md:opacity-0 md:group-hover/post:opacity-100"
               aria-label="Copy share link"
               title="Copy share link"
             >
@@ -106,7 +106,7 @@ export function PostCard({
               <button
                 type="button"
                 onClick={startEditing}
-                className="rounded-md p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover/post:opacity-100"
+                className="rounded-md p-1.5 text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground md:opacity-0 md:group-hover/post:opacity-100"
                 aria-label="Edit post"
                 title="Edit post"
               >

@@ -228,7 +228,7 @@ export function TaskFiles({
                 </a>
                 <button
                   type="button"
-                  className="rounded-md p-1.5 text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100 disabled:opacity-50"
+                  className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
                   disabled={isDeleting}
                   onClick={() =>
                     startDelete(() => {

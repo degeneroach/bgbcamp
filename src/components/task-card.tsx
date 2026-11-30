@@ -109,7 +109,7 @@ export function TaskCard({
         projectId={task.project_id}
         projectSlug={projectSlug}
         taskTitle={task.title}
-        triggerClassName="shrink-0 opacity-0 transition-opacity group-hover/task:opacity-100 aria-expanded:opacity-100"
+        triggerClassName="shrink-0 transition-opacity md:opacity-0 md:group-hover/task:opacity-100 aria-expanded:opacity-100"
       />
     </div>
   );

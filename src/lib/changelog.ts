@@ -10,6 +10,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-11-30",
+    title: "Mobile overhaul",
+    items: [
+      "On phones there's now a bottom tab bar — Home, Tasks, Calendar, Messages, and a More sheet with everything else (Activity, Search, Changelog, and all the Tools).",
+      "Pages got a mobile pass: project headers no longer overlap, project tabs swipe sideways, the Calendar shows the month grid first, and edit/share/delete buttons that only appeared on hover are now always visible on touch screens.",
+    ],
+  },
+  {
     date: "2026-11-29",
     title: "Contribution dashboard (admin)",
     items: [

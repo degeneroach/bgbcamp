@@ -295,7 +295,7 @@ function GroupHeader({ group, projectSlug }: { group: TaskGroup; projectSlug: st
             renameTaskGroup(group.id, projectSlug, name);
           });
         }}
-        className="rounded p-0.5 text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground group-hover/hdr:opacity-100 disabled:opacity-50"
+        className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 md:opacity-0 md:group-hover/hdr:opacity-100"
         aria-label={`Rename group ${group.name}`}
       >
         <Pencil className="h-3 w-3" />
@@ -314,7 +314,7 @@ function GroupHeader({ group, projectSlug }: { group: TaskGroup; projectSlug: st
             deleteTaskGroup(group.id, projectSlug);
           });
         }}
-        className="rounded p-0.5 text-muted-foreground opacity-0 hover:bg-muted hover:text-destructive group-hover/hdr:opacity-100 disabled:opacity-50"
+        className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive disabled:opacity-50 md:opacity-0 md:group-hover/hdr:opacity-100"
         aria-label={`Delete group ${group.name}`}
       >
         <X className="h-3 w-3" />

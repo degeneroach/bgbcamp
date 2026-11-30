@@ -93,7 +93,8 @@ export default async function ProjectLayout({
 
   const fullHeader = (
     <div className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-4">
+      {/* Stacks on phones so avatars/controls never overlap the name. */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
         <div className="flex items-start gap-3.5">
           <Link href={`/projects/${slug}`} className="mt-1 shrink-0">
             {logoTile("h-14 w-14", "text-lg")}
@@ -112,7 +113,7 @@ export default async function ProjectLayout({
             )}
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between gap-3 sm:justify-start">
           <div className="flex -space-x-2">
             {members.slice(0, 6).map((m) => (
               <UserAvatar

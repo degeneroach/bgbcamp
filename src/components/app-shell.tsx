@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Star } from "lucide-react";
 import { NavLink } from "@/components/nav-link";
 import { CalendarNavMenu } from "@/components/calendar-nav-menu";
+import { MobileTabBar } from "@/components/mobile-tab-bar";
 import { ToolsNavMenu } from "@/components/tools-nav-menu";
 import { UserMenu } from "@/components/user-menu";
 import { GlobalSearch } from "@/components/global-search";
@@ -90,21 +91,9 @@ export function AppShell({
           </div>
         </div>
 
-        <nav className="mx-auto flex w-full max-w-[1150px] items-center gap-1 overflow-x-auto px-4 pb-2 md:hidden">
-          <NavLink href="/" exact>
-            Dashboard
-          </NavLink>
-          <NavLink href="/my-tasks">Tasks</NavLink>
-          <NavLink href="/calendar">Calendar</NavLink>
-          <NavLink href="/board">Messages</NavLink>
-          <NavLink href="/activity">Activity</NavLink>
-          <NavLink href="/tools/amazon-margins">Tools</NavLink>
-          <NavLink href="/search">Search</NavLink>
-        </nav>
-
         {favoriteProjects.length > 0 && (
           <div className="border-t border-[#33402a]/10 bg-[#e6ebe0]/70 dark:border-white/10 dark:bg-[#0a101b]/80">
-            <div className="mx-auto flex h-8 w-full max-w-[1150px] items-center gap-1 overflow-x-auto px-4 md:px-6">
+            <div className="mx-auto flex h-8 w-full max-w-[1150px] items-center gap-1 overflow-x-auto px-4 [scrollbar-width:none] md:px-6 [&::-webkit-scrollbar]:hidden">
               <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" aria-hidden />
               {favoriteProjects.map((project) => (
                 <Link
@@ -135,11 +124,11 @@ export function AppShell({
         )}
       </header>
 
-      <main className="mx-auto w-full max-w-[1150px] flex-1 px-4 py-8 md:px-6 md:py-10">
+      <main className="mx-auto w-full max-w-[1150px] flex-1 px-4 pb-24 pt-6 md:px-6 md:pb-10 md:pt-10">
         <ImageLightboxProvider>{children}</ImageLightboxProvider>
       </main>
 
-      <footer className="border-t print:hidden">
+      <footer className="border-t pb-[calc(3.5rem+env(safe-area-inset-bottom))] print:hidden md:pb-0">
         <div className="mx-auto flex w-full max-w-[1150px] items-center justify-between px-4 py-3 text-xs text-muted-foreground md:px-6">
           <span>BGBCamp — built for the team 🌱</span>
           <Link href="/changelog" className="hover:text-foreground hover:underline">
@@ -147,6 +136,8 @@ export function AppShell({
           </Link>
         </div>
       </footer>
+
+      <MobileTabBar showDext={showDext} showRevenue={showRevenue} />
     </div>
   );
 }

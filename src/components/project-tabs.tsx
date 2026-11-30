@@ -35,7 +35,9 @@ export function ProjectTabs({
   ];
 
   return (
-    <div className="flex items-center gap-1 border-b">
+    // One swipeable row on phones — no wrapping, no visible scrollbar, and
+    // the action buttons stay reachable at the row's end.
+    <div className="flex items-center gap-1 overflow-x-auto border-b [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {tabs.map((tab) => {
         const active = tab.exact
           ? pathname === tab.href || (tab.alsoMatch ? pathname.startsWith(tab.alsoMatch) : false)
@@ -45,7 +47,7 @@ export function ProjectTabs({
             key={tab.href}
             href={tab.href}
             className={cn(
-              "-mb-px border-b-2 px-3 py-2 text-sm font-semibold transition-colors",
+              "-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-semibold transition-colors",
               active
                 ? "border-primary text-primary"
                 : "border-transparent text-muted-foreground hover:text-foreground"
@@ -55,7 +57,9 @@ export function ProjectTabs({
           </Link>
         );
       })}
-      {action && pathname === base && <div className="ml-auto pb-1.5">{action}</div>}
+      {action && pathname === base && (
+        <div className="ml-auto shrink-0 pb-1.5 pl-2">{action}</div>
+      )}
     </div>
   );
 }

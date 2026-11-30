@@ -128,9 +128,10 @@ export function DueDateCalendar({
   const today = new Date();
 
   return (
+    // Month first on phones; the filters/Add-event card drops below it.
     <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
       {/* Sidebar: project filters + event toggle + new event */}
-      <Card className="flex flex-col gap-4 p-4 lg:sticky lg:top-20">
+      <Card className="order-2 flex flex-col gap-4 p-4 lg:sticky lg:top-20 lg:order-1">
         <Button size="sm" className="rounded-full" onClick={() => setComposerOpen(true)}>
           <CalendarPlus className="h-4 w-4" />
           Add event
@@ -169,7 +170,7 @@ export function DueDateCalendar({
       </Card>
 
       {/* Month grid */}
-      <Card className="flex flex-col p-4">
+      <Card className="order-1 flex flex-col p-4 lg:order-2">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-base font-semibold">{format(month, "MMMM yyyy")}</h2>
           <div className="flex items-center gap-1">

@@ -96,7 +96,7 @@ function CommentItem({
             {wasEdited && " · edited"}
           </span>
           {!editing && (
-            <span className="ml-auto flex items-center opacity-0 transition-opacity group-hover/comment:opacity-100 has-[[aria-expanded=true]]:opacity-100">
+            <span className="ml-auto flex items-center transition-opacity md:opacity-0 md:group-hover/comment:opacity-100 has-[[aria-expanded=true]]:opacity-100">
               <DropdownMenu>
                 <DropdownMenuTrigger
                   className="rounded p-1 text-muted-foreground outline-none hover:bg-muted hover:text-foreground"
