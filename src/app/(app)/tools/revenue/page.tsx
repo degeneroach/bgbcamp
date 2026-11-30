@@ -13,6 +13,7 @@ import {
   yesterdayVancouver,
 } from "@/lib/revenue";
 import { RevenueRefresh } from "@/components/revenue-refresh";
+import { FALLBACK_RATES, convertCurrency, type FxRates } from "@/lib/currency";
 import { Card } from "@/components/ui/card";
 import { timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -37,15 +38,34 @@ const CHANNELS = [
   { key: "amazon", label: "Amazon" },
 ] as const;
 
+const DISPLAY_CURRENCIES = ["Native", "USD", "CAD"] as const;
+
 export default async function RevenuePage({
   searchParams,
 }: {
-  searchParams: Promise<{ channel?: string }>;
+  searchParams: Promise<{ channel?: string; cur?: string }>;
 }) {
-  const { channel } = await searchParams;
+  const { channel, cur } = await searchParams;
   const { role, organization } = await requireCurrentUser();
   if (role !== "owner" && role !== "admin") notFound();
   const activeChannel = CHANNELS.find((c) => c.key === channel)?.key ?? "all";
+  const displayCur = DISPLAY_CURRENCIES.includes(cur as (typeof DISPLAY_CURRENCIES)[number])
+    ? (cur as (typeof DISPLAY_CURRENCIES)[number])
+    : "Native";
+
+  // Live ECB rates for the USD/CAD view toggle.
+  let rates: FxRates = FALLBACK_RATES;
+  try {
+    const res = await fetch("https://api.frankfurter.dev/v1/latest?base=USD&symbols=CAD", {
+      next: { revalidate: 43200 },
+    });
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.rates) rates = { USD: 1, ...json.rates };
+    }
+  } catch {
+    // fallbacks stand
+  }
 
   // Each source syncs (and fails) independently, so one bad API never
   // blanks the other's numbers.
@@ -93,22 +113,45 @@ export default async function RevenuePage({
         </p>
       )}
 
-      {/* Channel cycle: all / Shopify only / Amazon only */}
-      <div className="flex w-fit overflow-hidden rounded-lg border">
-        {CHANNELS.map((c) => (
-          <Link
-            key={c.key}
-            href={c.key === "all" ? "/tools/revenue" : `/tools/revenue?channel=${c.key}`}
-            className={cn(
-              "px-3 py-1.5 text-xs font-medium transition-colors",
-              activeChannel === c.key
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:bg-muted"
-            )}
-          >
-            {c.label}
-          </Link>
-        ))}
+      {/* Channel cycle + display currency toggle */}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex w-fit overflow-hidden rounded-lg border">
+          {CHANNELS.map((c) => (
+            <Link
+              key={c.key}
+              href={`/tools/revenue?channel=${c.key}${displayCur !== "Native" ? `&cur=${displayCur}` : ""}`}
+              className={cn(
+                "px-3 py-1.5 text-xs font-medium transition-colors",
+                activeChannel === c.key
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-muted"
+              )}
+            >
+              {c.label}
+            </Link>
+          ))}
+        </div>
+        <div className="flex w-fit overflow-hidden rounded-lg border">
+          {DISPLAY_CURRENCIES.map((c) => (
+            <Link
+              key={c}
+              href={`/tools/revenue?channel=${activeChannel}${c !== "Native" ? `&cur=${c}` : ""}`}
+              className={cn(
+                "px-3 py-1.5 text-xs font-medium transition-colors",
+                displayCur === c
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-muted"
+              )}
+            >
+              {c}
+            </Link>
+          ))}
+        </div>
+        {displayCur !== "Native" && (
+          <span className="text-[11px] text-muted-foreground">
+            1 USD = {convertCurrency(1, "USD", "CAD", rates).toFixed(4)} CAD (ECB daily)
+          </span>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -120,6 +163,8 @@ export default async function RevenuePage({
             todayRow={shopToday}
             yesterdayRow={shopYesterday}
             notConfiguredHint="Add the Shopify access token in Vercel to connect this store."
+            displayCurrency={displayCur === "Native" ? null : displayCur}
+            rates={rates}
           />
         )}
         {activeChannel !== "shopify" && (
@@ -130,13 +175,27 @@ export default async function RevenuePage({
             todayRow={amazonRows.find((r) => r.date === today)}
             yesterdayRow={amazonRows.find((r) => r.date === yesterday)}
             notConfiguredHint="Waiting on the Amazon app keys — this tile lights up once they're in Vercel."
+            displayCurrency={displayCur === "Native" ? null : displayCur}
+            rates={rates}
           />
         )}
       </div>
 
-      {activeChannel !== "amazon" && <DailyChart rows={shopRows} label="Shopify" />}
+      {activeChannel !== "amazon" && (
+        <DailyChart
+          rows={shopRows}
+          label="Shopify"
+          displayCurrency={displayCur === "Native" ? null : displayCur}
+          rates={rates}
+        />
+      )}
       {activeChannel !== "shopify" && amazonRows.length > 0 && (
-        <DailyChart rows={amazonRows} label="Amazon" />
+        <DailyChart
+          rows={amazonRows}
+          label="Amazon"
+          displayCurrency={displayCur === "Native" ? null : displayCur}
+          rates={rates}
+        />
       )}
     </div>
   );
@@ -149,6 +208,8 @@ function SourceTile({
   todayRow,
   yesterdayRow,
   notConfiguredHint,
+  displayCurrency,
+  rates,
 }: {
   label: string;
   icon: React.ReactNode;
@@ -156,10 +217,15 @@ function SourceTile({
   todayRow: RevenueDaily | undefined;
   yesterdayRow: RevenueDaily | undefined;
   notConfiguredHint: string;
+  displayCurrency: string | null;
+  rates: FxRates;
 }) {
-  const currency = todayRow?.currency ?? yesterdayRow?.currency ?? "CAD";
-  const revenue = todayRow?.revenue ?? 0;
-  const prev = yesterdayRow?.revenue ?? 0;
+  const nativeCurrency = todayRow?.currency ?? yesterdayRow?.currency ?? "CAD";
+  const currency = displayCurrency ?? nativeCurrency;
+  const conv = (v: number) =>
+    displayCurrency ? convertCurrency(v, nativeCurrency, displayCurrency, rates) : v;
+  const revenue = conv(todayRow?.revenue ?? 0);
+  const prev = conv(yesterdayRow?.revenue ?? 0);
   const delta = prev > 0 ? ((revenue - prev) / prev) * 100 : null;
   const up = delta !== null && delta >= 0;
 
@@ -213,13 +279,27 @@ function SourceTile({
 
 // Last-14-days bar strip. Totals include tax & shipping, minus refunds
 // already applied to orders.
-function DailyChart({ rows, label = "Shopify" }: { rows: RevenueDaily[]; label?: string }) {
-  const days = [...rows]
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(-14);
-  if (days.length === 0) return null;
+function DailyChart({
+  rows,
+  label = "Shopify",
+  displayCurrency,
+  rates,
+}: {
+  rows: RevenueDaily[];
+  label?: string;
+  displayCurrency: string | null;
+  rates: FxRates;
+}) {
+  const raw = [...rows].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
+  if (raw.length === 0) return null;
 
-  const currency = days[days.length - 1].currency;
+  const days = raw.map((d) => ({
+    ...d,
+    revenue: displayCurrency
+      ? convertCurrency(d.revenue, d.currency, displayCurrency, rates)
+      : d.revenue,
+  }));
+  const currency = displayCurrency ?? raw[raw.length - 1].currency;
   const max = Math.max(...days.map((d) => d.revenue), 1);
   const total = days.reduce((sum, d) => sum + d.revenue, 0);
 
@@ -236,7 +316,7 @@ function DailyChart({ rows, label = "Shopify" }: { rows: RevenueDaily[]; label?:
           <div
             key={d.date}
             className="group flex min-w-0 flex-1 flex-col items-center gap-1 self-stretch justify-end"
-            title={`${d.date}: ${money(d.revenue, d.currency)} · ${d.orders} orders`}
+            title={`${d.date}: ${money(d.revenue, currency)} · ${d.orders} orders`}
           >
             <div
               className="w-full rounded-t-sm bg-primary/70 transition-colors group-hover:bg-primary"
