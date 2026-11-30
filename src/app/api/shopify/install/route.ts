@@ -28,7 +28,8 @@ export async function GET(request: NextRequest) {
   const state = randomBytes(16).toString("hex");
   const params = new URLSearchParams({
     client_id: clientId,
-    scope: "read_orders",
+    // read_all_orders lifts the API's 60-day order-history limit.
+    scope: "read_orders,read_all_orders",
     redirect_uri: `${appUrl.replace(/\/$/, "")}/api/shopify/callback`,
     state,
   });
