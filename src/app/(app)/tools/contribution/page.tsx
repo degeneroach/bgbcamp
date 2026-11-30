@@ -257,14 +257,18 @@ export default async function ContributionPage({
     return agg;
   }
 
+  const oldestStored = rows[rows.length - 1]?.date ?? "9999-12-31";
   const periods = PERIODS.map((period) => {
     const dates = periodDates(period.key);
     const agg = rangeAggregate(dates.from, dates.to);
     const cm = computeCm(agg, unitCogs);
     const compare = compareDates(period.key);
-    const compareSales = compare
-      ? computeCm(rangeAggregate(compare.from, compare.to), unitCogs).sales
-      : 0;
+    // Only show a % badge when the comparison range is fully stored —
+    // comparing October against four stored days of September reads +1000%.
+    const compareSales =
+      compare && compare.from >= oldestStored
+        ? computeCm(rangeAggregate(compare.from, compare.to), unitCogs).sales
+        : 0;
     const delta = compareSales > 0 ? ((cm.sales - compareSales) / compareSales) * 100 : null;
     return { ...period, ...dates, agg, cm, delta };
   });
