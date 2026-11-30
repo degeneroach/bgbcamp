@@ -11,8 +11,28 @@ const TIMEZONE = "America/Vancouver";
 const SYNC_STALE_MS = 10 * 60 * 1000; // live-refresh today at most every 10 min
 const BACKFILL_DAYS = 30;
 
-export function shopifyNonnaConfigured(): boolean {
-  return Boolean(process.env.SHOPIFY_NONNA_DOMAIN && process.env.SHOPIFY_NONNA_ADMIN_TOKEN);
+export interface ShopifyAuth {
+  domain: string;
+  token: string;
+}
+
+// Shopify credentials: env vars win (manual token), otherwise the OAuth
+// connection stored by /api/shopify/callback.
+export async function getShopifyAuth(organizationId: string): Promise<ShopifyAuth | null> {
+  if (process.env.SHOPIFY_NONNA_DOMAIN && process.env.SHOPIFY_NONNA_ADMIN_TOKEN) {
+    return {
+      domain: process.env.SHOPIFY_NONNA_DOMAIN,
+      token: process.env.SHOPIFY_NONNA_ADMIN_TOKEN,
+    };
+  }
+  const admin = createAdminClient();
+  const { data } = await admin
+    .from("shopify_connections")
+    .select("shop_domain, access_token")
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+  if (!data) return null;
+  return { domain: data.shop_domain, token: data.access_token };
 }
 
 export function amazonNonnaConfigured(): boolean {
@@ -58,9 +78,12 @@ interface DayTotal {
 // Sums one Vancouver calendar day of real (non-test, non-cancelled) orders
 // via the Admin GraphQL API. Totals are what customers paid, incl. tax and
 // shipping, minus refunds Shopify has already applied to the order total.
-async function fetchShopifyDay(start: string, end: string): Promise<DayTotal> {
-  const domain = process.env.SHOPIFY_NONNA_DOMAIN!;
-  const token = process.env.SHOPIFY_NONNA_ADMIN_TOKEN!;
+async function fetchShopifyDay(
+  auth: ShopifyAuth,
+  start: string,
+  end: string
+): Promise<DayTotal> {
+  const { domain, token } = auth;
   const query = `created_at:>='${start}' AND created_at:<'${end}'`;
 
   let revenue = 0;
@@ -115,7 +138,8 @@ async function fetchShopifyDay(start: string, end: string): Promise<DayTotal> {
 // final number), and backfills ~30 days the first time the source syncs.
 // Throws on Shopify errors — callers decide how loudly to surface that.
 export async function syncShopifyNonna(organizationId: string): Promise<void> {
-  if (!shopifyNonnaConfigured()) return;
+  const auth = await getShopifyAuth(organizationId);
+  if (!auth) return;
   const admin = createAdminClient();
 
   const { data: existing } = await admin
@@ -136,7 +160,7 @@ export async function syncShopifyNonna(organizationId: string): Promise<void> {
     : [today, vancouverDay(1)];
 
   for (const day of days) {
-    const total = await fetchShopifyDay(day.start, day.end);
+    const total = await fetchShopifyDay(auth, day.start, day.end);
     await admin.from("revenue_daily").upsert(
       {
         organization_id: organizationId,

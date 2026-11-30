@@ -144,6 +144,15 @@ export type AmazonProduct = {
   updated_at: string;
 };
 
+export type ShopifyConnection = {
+  id: string;
+  organization_id: string;
+  shop_domain: string;
+  access_token: string;
+  scopes: string | null;
+  updated_at: string;
+};
+
 export type Task = {
   id: string;
   project_id: string;
@@ -750,6 +759,24 @@ export type Database = {
             columns: ["created_by"];
             isOneToOne: false;
             referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      shopify_connections: {
+        Row: ShopifyConnection;
+        Insert: Partial<ShopifyConnection> & {
+          organization_id: string;
+          shop_domain: string;
+          access_token: string;
+        };
+        Update: Partial<ShopifyConnection>;
+        Relationships: [
+          {
+            foreignKeyName: "shopify_connections_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: true;
+            referencedRelation: "organizations";
             referencedColumns: ["id"];
           },
         ];

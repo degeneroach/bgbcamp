@@ -6,7 +6,7 @@ import {
   SHOPIFY_NONNA_SOURCE,
   amazonNonnaConfigured,
   getRevenueRows,
-  shopifyNonnaConfigured,
+  getShopifyAuth,
   syncAmazonNonna,
   syncShopifyNonna,
   todayVancouver,
@@ -79,7 +79,10 @@ export default async function RevenuePage({
   if (amazonSync.status === "rejected")
     syncErrors.push(`Amazon: ${amazonSync.reason instanceof Error ? amazonSync.reason.message : "sync failed"}`);
 
-  const rows = await getRevenueRows(organization.id);
+  const [rows, shopifyAuth] = await Promise.all([
+    getRevenueRows(organization.id),
+    getShopifyAuth(organization.id),
+  ]);
   const shopRows = rows.filter((r) => r.source === SHOPIFY_NONNA_SOURCE);
   const amazonRows = rows.filter((r) => r.source === AMAZON_NONNA_SOURCE);
 
@@ -159,10 +162,21 @@ export default async function RevenuePage({
           <SourceTile
             label="NONNA · Shopify"
             icon={<ShoppingBag className="h-4 w-4" />}
-            configured={shopifyNonnaConfigured()}
+            configured={!!shopifyAuth || shopRows.length > 0}
             todayRow={shopToday}
             yesterdayRow={shopYesterday}
-            notConfiguredHint="Add the Shopify access token in Vercel to connect this store."
+            notConfiguredHint={
+              <>
+                Not connected yet —{" "}
+                <a
+                  href="/api/shopify/install?shop=hfng2y-i0.myshopify.com"
+                  className="font-medium text-primary hover:underline"
+                >
+                  connect the NONNA store
+                </a>{" "}
+                (one-click approve in Shopify).
+              </>
+            }
             displayCurrency={displayCur === "Native" ? null : displayCur}
             rates={rates}
           />
@@ -216,7 +230,7 @@ function SourceTile({
   configured: boolean;
   todayRow: RevenueDaily | undefined;
   yesterdayRow: RevenueDaily | undefined;
-  notConfiguredHint: string;
+  notConfiguredHint: React.ReactNode;
   displayCurrency: string | null;
   rates: FxRates;
 }) {
