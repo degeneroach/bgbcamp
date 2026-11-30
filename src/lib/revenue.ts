@@ -92,6 +92,7 @@ async function fetchShopifyWindow(
   const days = new Map<string, DayTotal>();
   let after: string | null = null;
 
+  let throttleWaits = 0;
   for (let page = 0; page < 80; page++) {
     const res: Response = await fetch(`https://${domain}/admin/api/2025-07/graphql.json`, {
       method: "POST",
@@ -118,7 +119,19 @@ async function fetchShopifyWindow(
     });
     if (!res.ok) throw new Error(`Shopify ${res.status}: ${(await res.text()).slice(0, 200)}`);
     const json = await res.json();
-    if (json.errors?.length) throw new Error(`Shopify: ${JSON.stringify(json.errors).slice(0, 200)}`);
+    if (json.errors?.length) {
+      // Cost-based throttling: wait for the bucket to refill, retry the page.
+      const throttled = json.errors.some(
+        (e: { extensions?: { code?: string } }) => e.extensions?.code === "THROTTLED"
+      );
+      if (throttled && throttleWaits < 12) {
+        throttleWaits += 1;
+        page -= 1;
+        await new Promise((r) => setTimeout(r, 2500));
+        continue;
+      }
+      throw new Error(`Shopify: ${JSON.stringify(json.errors).slice(0, 200)}`);
+    }
 
     const conn = json.data.orders;
     for (const node of conn.nodes) {
@@ -143,10 +156,43 @@ async function fetchShopifyWindow(
   return days;
 }
 
+// Writes one fetched window of days [fromOffset..toOffset] (days ago) in a
+// single batched upsert.
+async function upsertShopifyDays(
+  admin: ReturnType<typeof createAdminClient>,
+  organizationId: string,
+  days: Map<string, DayTotal>,
+  fromOffset: number,
+  toOffset: number
+): Promise<void> {
+  const defaultCurrency = days.values().next().value?.currency ?? "CAD";
+  const now = new Date().toISOString();
+  const rows = [];
+  for (let i = fromOffset; i <= toOffset; i++) {
+    const day = vancouverDay(i);
+    const total = days.get(day.date) ?? { revenue: 0, orders: 0, currency: defaultCurrency };
+    rows.push({
+      organization_id: organizationId,
+      date: day.date,
+      source: SHOPIFY_NONNA_SOURCE,
+      revenue: total.revenue,
+      orders: total.orders,
+      currency: total.currency,
+      updated_at: now,
+    });
+  }
+  const { error } = await admin
+    .from("revenue_daily")
+    .upsert(rows, { onConflict: "organization_id,date,source" });
+  if (error) throw new Error(`Could not store Shopify days: ${error.message}`);
+}
+
 // Refreshes the last few days on view (late-evening orders get their final
-// number), and backfills a year the first time the source syncs — or when
-// an install from the shorter-window era needs upgrading. Throws on Shopify
-// errors — callers decide how loudly to surface that.
+// number). History extends backwards incrementally — Shopify's cost-based
+// throttling makes a year in one request too slow for a page load, so each
+// view adds up to ~90 more days within a time budget until the full year
+// is stored. Throws on Shopify errors — callers decide how loudly to
+// surface that.
 export async function syncShopifyNonna(organizationId: string): Promise<void> {
   const auth = await getShopifyAuth(organizationId);
   if (!auth) return;
@@ -163,31 +209,30 @@ export async function syncShopifyNonna(organizationId: string): Promise<void> {
   const today = vancouverDay(0);
   const todayRow = (existing ?? []).find((r) => r.date === today.date);
   const fresh = todayRow && Date.now() - Date.parse(todayRow.updated_at) < SYNC_STALE_MS;
-  if (fresh) return;
 
-  const windowDays =
-    (existing ?? []).length < BACKFILL_DAYS - 10 ? BACKFILL_DAYS : 3;
-  const start = vancouverDay(windowDays - 1).start;
-  const end = vancouverDay(0).end;
-  const days = await fetchShopifyWindow(auth, start, end);
-  const defaultCurrency = days.values().next().value?.currency ?? "CAD";
+  if (!fresh) {
+    const days = await fetchShopifyWindow(auth, vancouverDay(2).start, today.end);
+    await upsertShopifyDays(admin, organizationId, days, 0, 2);
+  }
 
-  const now = new Date().toISOString();
-  for (let i = 0; i < windowDays; i++) {
-    const day = vancouverDay(i);
-    const total = days.get(day.date) ?? { revenue: 0, orders: 0, currency: defaultCurrency };
-    await admin.from("revenue_daily").upsert(
-      {
-        organization_id: organizationId,
-        date: day.date,
-        source: SHOPIFY_NONNA_SOURCE,
-        revenue: total.revenue,
-        orders: total.orders,
-        currency: total.currency,
-        updated_at: now,
-      },
-      { onConflict: "organization_id,date,source" }
-    );
+  // Extend history backwards in ~45-day chunks until the year is covered,
+  // spending at most ~30s per page view.
+  const oldest = (existing ?? [])[(existing ?? []).length - 1]?.date;
+  const targetOldest = vancouverDay(BACKFILL_DAYS - 1).date;
+  if (!oldest || oldest <= targetOldest) return;
+
+  const msPerDay = 24 * 60 * 60 * 1000;
+  let cursorOffset = Math.round(
+    (Date.parse(`${today.date}T12:00:00Z`) - Date.parse(`${oldest}T12:00:00Z`)) / msPerDay
+  );
+  const budgetEnd = Date.now() + 30_000;
+  while (cursorOffset < BACKFILL_DAYS - 1 && Date.now() < budgetEnd) {
+    const chunkOldest = Math.min(cursorOffset + 45, BACKFILL_DAYS - 1);
+    const start = vancouverDay(chunkOldest).start;
+    const end = vancouverDay(cursorOffset + 1).end;
+    const days = await fetchShopifyWindow(auth, start, end);
+    await upsertShopifyDays(admin, organizationId, days, cursorOffset + 1, chunkOldest);
+    cursorOffset = chunkOldest;
   }
 }
 
