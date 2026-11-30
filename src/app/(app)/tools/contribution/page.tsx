@@ -14,6 +14,7 @@ import {
 import { vancouverDay } from "@/lib/revenue";
 import { FALLBACK_RATES, convertCurrency, type FxRates } from "@/lib/currency";
 import { RevenueRefresh } from "@/components/revenue-refresh";
+import { LandedCostInput } from "@/components/landed-cost-input";
 import { Card } from "@/components/ui/card";
 import { timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -66,6 +67,12 @@ interface RangeAgg {
   financeBySku: Map<string, FinanceBucket>;
 }
 
+interface FeeRates {
+  /** Negative per-unit averages from posted history. */
+  referralPerUnit: number;
+  fbaPerUnit: number;
+}
+
 interface CmNumbers {
   sales: number;
   units: number;
@@ -81,29 +88,53 @@ interface CmNumbers {
   fbaFees: number;
   otherFees: number;
   amazonFees: number;
+  estimatedUnits: number;
   cm2: number;
   adSpend: number;
   cm3: number;
 }
 
-function computeCm(agg: RangeAgg, unitCogs: Map<string, number>): CmNumbers {
+function computeCm(
+  agg: RangeAgg,
+  unitCogs: Map<string, number>,
+  rates: FeeRates
+): CmNumbers {
   const sales = agg.ordered.sales;
   const promos = agg.finance.promos;
   const refunds = agg.finance.refunds;
   const netRevenue = sales + promos + refunds;
+
+  // COGS per SKU on ordered units; posted (shipped) units stand in where
+  // per-SKU ordered data isn't available.
+  const skuUnits = new Map<string, number>();
+  for (const [sku, bucket] of agg.orderedBySku) skuUnits.set(sku, bucket.units);
+  for (const [sku, bucket] of agg.financeBySku) {
+    if (!skuUnits.has(sku)) skuUnits.set(sku, bucket.units);
+  }
   let cogs = 0;
   let knownUnits = 0;
-  let totalUnits = 0;
-  for (const [sku, bucket] of agg.orderedBySku) {
-    totalUnits += bucket.units;
+  let attributedUnits = 0;
+  for (const [sku, units] of skuUnits) {
+    attributedUnits += units;
     const per = unitCogs.get(sku);
     if (per !== undefined) {
-      cogs += per * bucket.units;
-      knownUnits += bucket.units;
+      cogs += per * units;
+      knownUnits += units;
     }
   }
+  const totalUnits = Math.max(agg.ordered.units, attributedUnits);
   const cm1 = netRevenue - cogs;
-  const amazonFees = agg.finance.referralFees + agg.finance.fbaFees + agg.finance.otherFees;
+
+  // Amazon posts fees at shipment, so the newest orders have none yet.
+  // Estimate fees for those units from the per-unit averages of posted
+  // history — the same trick Titan uses for "today".
+  const postedUnits = agg.finance.units;
+  const estimatedUnits = Math.max(0, agg.ordered.units - postedUnits);
+  const referralFees = agg.finance.referralFees + estimatedUnits * rates.referralPerUnit;
+  const fbaFees = agg.finance.fbaFees + estimatedUnits * rates.fbaPerUnit;
+  const otherFees = agg.finance.otherFees;
+  const amazonFees = referralFees + fbaFees + otherFees;
+
   const cm2 = cm1 + amazonFees;
   const adSpend = 0; // ads connection not wired up yet
   const cm3 = cm2 - adSpend;
@@ -116,12 +147,13 @@ function computeCm(agg: RangeAgg, unitCogs: Map<string, number>): CmNumbers {
     refunds,
     netRevenue,
     cogs,
-    cogsKnown: totalUnits === 0 || knownUnits === totalUnits,
+    cogsKnown: totalUnits === 0 || knownUnits >= totalUnits,
     cm1,
-    referralFees: agg.finance.referralFees,
-    fbaFees: agg.finance.fbaFees,
-    otherFees: agg.finance.otherFees,
+    referralFees,
+    fbaFees,
+    otherFees,
     amazonFees,
+    estimatedUnits,
     cm2,
     adSpend,
     cm3,
@@ -218,10 +250,33 @@ export default async function ContributionPage({
     // fallbacks stand
   }
 
-  const unitCogs = cogsMap((savedCalcs ?? []) as MarginCalc[], rates);
+  // Effective landed cost per SKU: the editable per-product value on this
+  // page wins; the margins calculator's landed cost is the fallback.
+  const marginsCogs = cogsMap((savedCalcs ?? []) as MarginCalc[], rates);
   const products = new Map<string, AmazonProduct>(
     ((productRows ?? []) as AmazonProduct[]).map((p) => [p.sku.toUpperCase(), p])
   );
+  const unitCogs = new Map(marginsCogs);
+  for (const [sku, product] of products) {
+    if (product.landed_cost !== null) unitCogs.set(sku, Number(product.landed_cost));
+  }
+
+  // Trailing per-unit fee averages from posted history, for estimating fees
+  // on orders Amazon hasn't posted yet.
+  let histUnits = 0;
+  let histReferral = 0;
+  let histFba = 0;
+  for (const row of rows) {
+    const t = row.day?.totals;
+    if (!t || t.units <= 0) continue;
+    histUnits += t.units;
+    histReferral += t.referralFees;
+    histFba += t.fbaFees;
+  }
+  const feeRates: FeeRates = {
+    referralPerUnit: histUnits > 0 ? histReferral / histUnits : 0,
+    fbaPerUnit: histUnits > 0 ? histFba / histUnits : 0,
+  };
 
   function rangeAggregate(from: string, to: string): RangeAgg {
     const agg: RangeAgg = {
@@ -261,13 +316,13 @@ export default async function ContributionPage({
   const periods = PERIODS.map((period) => {
     const dates = periodDates(period.key);
     const agg = rangeAggregate(dates.from, dates.to);
-    const cm = computeCm(agg, unitCogs);
+    const cm = computeCm(agg, unitCogs, feeRates);
     const compare = compareDates(period.key);
     // Only show a % badge when the comparison range is fully stored —
     // comparing October against four stored days of September reads +1000%.
     const compareSales =
       compare && compare.from >= oldestStored
-        ? computeCm(rangeAggregate(compare.from, compare.to), unitCogs).sales
+        ? computeCm(rangeAggregate(compare.from, compare.to), unitCogs, feeRates).sales
         : 0;
     const delta = compareSales > 0 ? ((cm.sales - compareSales) / compareSales) * 100 : null;
     return { ...period, ...dates, agg, cm, delta };
@@ -395,8 +450,14 @@ export default async function ContributionPage({
                 value={-current.cm.cogs}
               />
               <TotalRow label="CM1" value={current.cm.cm1} base={current.cm.netRevenue} />
-              <WaterfallRow label="Referral fees" value={current.cm.referralFees} />
-              <WaterfallRow label="FBA fees" value={current.cm.fbaFees} />
+              <WaterfallRow
+                label={`Referral fees${current.cm.estimatedUnits > 0 ? " (incl. est.)" : ""}`}
+                value={current.cm.referralFees}
+              />
+              <WaterfallRow
+                label={`FBA fees${current.cm.estimatedUnits > 0 ? " (incl. est.)" : ""}`}
+                value={current.cm.fbaFees}
+              />
               <WaterfallRow label="Other Amazon fees" value={current.cm.otherFees} />
               <TotalRow label="CM2" value={current.cm.cm2} base={current.cm.netRevenue} />
               <WaterfallRow label="Advertising (not connected)" value={0} muted />
@@ -407,10 +468,18 @@ export default async function ContributionPage({
                   in Amazon Margins so CM1 is complete.
                 </p>
               )}
+              {current.cm.estimatedUnits > 0 && (
+                <p className="text-[11px] text-muted-foreground">
+                  Fees include estimates for {current.cm.estimatedUnits} units Amazon
+                  hasn&apos;t posted yet, using your trailing per-unit averages (
+                  {money(feeRates.referralPerUnit)} referral, {money(feeRates.fbaPerUnit)} FBA
+                  per unit). They true up automatically as Amazon posts the real charges.
+                </p>
+              )}
               <p className="text-[11px] text-muted-foreground/70">
                 Sales count orders when placed (like Titan). Promos, refunds, and fees come
-                from Amazon&apos;s posted financial events, which can lag a day or two behind
-                the newest orders. Ads land in CM3 once the Ads API is connected.
+                from Amazon&apos;s posted financial events. Ads land in CM3 once the Ads API
+                is connected.
               </p>
             </Card>
 
@@ -427,6 +496,7 @@ export default async function ContributionPage({
                     <span className="min-w-0 flex-1">Product</span>
                     <span className="w-10 shrink-0 text-right">Units</span>
                     <span className="w-16 shrink-0 text-right">Sales</span>
+                    <span className="w-20 shrink-0 text-right">Landed $/u</span>
                     <span className="w-16 shrink-0 text-right">Fees</span>
                     <span className="w-16 shrink-0 text-right">CM2</span>
                     <span className="w-12 shrink-0 text-right">CM2 %</span>
@@ -444,7 +514,7 @@ export default async function ContributionPage({
                         finance,
                         financeBySku: new Map([[sku, finance]]),
                       };
-                      return { sku, cm: computeCm(skuAgg, unitCogs) };
+                      return { sku, cm: computeCm(skuAgg, unitCogs, feeRates) };
                     })
                     .sort((a, b) => b.cm.sales - a.cm.sales)
                     .map(({ sku, cm }) => {
@@ -472,13 +542,29 @@ export default async function ContributionPage({
                             </span>
                             <span className="text-[11px] text-muted-foreground">
                               {sku}
-                              {!unitCogs.has(sku) && " · no COGS saved"}
+                              {!unitCogs.has(sku) && " · set a landed cost →"}
                             </span>
                           </span>
                           <span className="w-10 shrink-0 text-right tabular-nums">{cm.units}</span>
                           <span className="w-16 shrink-0 text-right tabular-nums">
                             {money(cm.sales)}
                           </span>
+                          {product ? (
+                            <LandedCostInput
+                              key={`${sku}:${product.landed_cost ?? ""}`}
+                              sku={sku}
+                              value={
+                                product.landed_cost !== null
+                                  ? Number(product.landed_cost)
+                                  : null
+                              }
+                              fallback={marginsCogs.get(sku) ?? null}
+                            />
+                          ) : (
+                            <span className="w-20 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                              {marginsCogs.has(sku) ? money(marginsCogs.get(sku)!) : "—"}
+                            </span>
+                          )}
                           <span className="w-16 shrink-0 text-right tabular-nums text-muted-foreground">
                             {money(cm.amazonFees)}
                           </span>
@@ -499,8 +585,10 @@ export default async function ContributionPage({
                 </div>
               )}
               <p className="text-[11px] text-muted-foreground/70">
-                Images and names come from your Amazon listings; COGS joins by SKU from saved
-                Amazon Margins products (cost of goods + inbound, converted to USD).
+                Type a landed cost per unit (USD) right in the table — it saves to the
+                product and drives CM1 everywhere. Leave it blank to fall back to the
+                matching SKU in the Amazon Margins calculator (cost of goods + inbound).
+                Images and names come from your Amazon listings.
               </p>
             </Card>
           </div>

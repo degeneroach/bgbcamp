@@ -139,6 +139,8 @@ export type AmazonProduct = {
   asin: string | null;
   title: string | null;
   image_url: string | null;
+  /** Landed cost per unit in USD; null falls back to the margins calculator. */
+  landed_cost: number | null;
   updated_at: string;
 };
 
