@@ -74,9 +74,53 @@ const DISPLAY_CURRENCIES = ["Native", "USD", "CAD"] as const;
 const RANGES = [
   { key: "14", label: "14 days", days: 14 },
   { key: "30", label: "30 days", days: 30 },
+  { key: "mtd", label: "MTD", days: null },
   { key: "90", label: "Quarter", days: 90 },
+  { key: "ytd", label: "YTD", days: null },
   { key: "365", label: "Year", days: 365 },
 ] as const;
+
+export interface ChartRange {
+  /** First day shown, inclusive (YYYY-MM-DD). */
+  start: string;
+  /** Span length in days — drives day/week/month bucketing. */
+  days: number;
+  /** Chart title suffix, e.g. "month to date". */
+  title: string;
+}
+
+// MTD/YTD spans depend on today's date (Vancouver), so the range is
+// resolved per request rather than stored on the RANGES entry.
+function resolveRange(key: string, days: number | null, today: string): ChartRange {
+  if (key === "mtd") {
+    return {
+      start: `${today.slice(0, 7)}-01`,
+      days: Number(today.slice(8, 10)),
+      title: "month to date",
+    };
+  }
+  if (key === "ytd") {
+    const jan1 = Date.UTC(Number(today.slice(0, 4)), 0, 1);
+    const now = Date.UTC(
+      Number(today.slice(0, 4)),
+      Number(today.slice(5, 7)) - 1,
+      Number(today.slice(8, 10))
+    );
+    return {
+      start: `${today.slice(0, 4)}-01-01`,
+      days: Math.round((now - jan1) / 86400000) + 1,
+      title: "year to date",
+    };
+  }
+  const span = days ?? 14;
+  const start = new Date(`${today}T12:00:00Z`);
+  start.setUTCDate(start.getUTCDate() - (span - 1));
+  return {
+    start: start.toISOString().slice(0, 10),
+    days: span,
+    title: span === 90 ? "last quarter" : span === 365 ? "last year" : `last ${span} days`,
+  };
+}
 
 export default async function RevenuePage({
   searchParams,
@@ -92,6 +136,7 @@ export default async function RevenuePage({
     : "Native";
   const selectedDay = /^\d{4}-\d{2}-\d{2}$/.test(d ?? "") ? d! : null;
   const activeRange = RANGES.find((r) => r.key === range) ?? RANGES[0];
+  const chartRange = resolveRange(activeRange.key, activeRange.days, todayVancouver());
   // Query-string base so channel/currency/range/day selections survive
   // each other.
   const linkParams = `channel=${activeChannel}${displayCur !== "Native" ? `&cur=${displayCur}` : ""}${activeRange.key !== "14" ? `&range=${activeRange.key}` : ""}`;
@@ -274,7 +319,7 @@ export default async function RevenuePage({
           rates={rates}
           linkParams={linkParams}
           selectedDay={selectedDay}
-          rangeDays={activeRange.days}
+          range={chartRange}
         />
       )}
       {activeChannel !== "amazon" && (
@@ -285,7 +330,7 @@ export default async function RevenuePage({
           rates={rates}
           linkParams={linkParams}
           selectedDay={selectedDay}
-          rangeDays={activeRange.days}
+          range={chartRange}
         />
       )}
       {activeChannel !== "shopify" && amazonRows.length > 0 && (
@@ -296,7 +341,7 @@ export default async function RevenuePage({
           rates={rates}
           linkParams={linkParams}
           selectedDay={selectedDay}
-          rangeDays={activeRange.days}
+          range={chartRange}
         />
       )}
     </div>
@@ -391,7 +436,7 @@ interface ChartDay {
 type Granularity = "day" | "week" | "month";
 
 function granularityFor(rangeDays: number): Granularity {
-  return rangeDays <= 30 ? "day" : rangeDays <= 90 ? "week" : "month";
+  return rangeDays <= 31 ? "day" : rangeDays <= 90 ? "week" : "month";
 }
 
 // Quarter buckets by week (Mondays), year by month — 365 daily slivers
@@ -414,12 +459,6 @@ function bucketDays(days: ChartDay[], granularity: Granularity): ChartDay[] {
     map.set(key, bucket);
   }
   return [...map.values()].sort((a, b) => a.date.localeCompare(b.date));
-}
-
-function rangeTitle(rangeDays: number): string {
-  if (rangeDays === 90) return "last quarter";
-  if (rangeDays === 365) return "last year";
-  return `last ${rangeDays} days`;
 }
 
 function monthLabel(date: string): string {
@@ -559,9 +598,11 @@ function toChartDays(
   rows: RevenueDaily[],
   displayCurrency: string | null,
   rates: FxRates,
-  rangeDays: number
+  startDate: string
 ): { days: ChartDay[]; currency: string } {
-  const raw = [...rows].sort((a, b) => a.date.localeCompare(b.date)).slice(-rangeDays);
+  const raw = rows
+    .filter((r) => r.date >= startDate)
+    .sort((a, b) => a.date.localeCompare(b.date));
   const currency = displayCurrency ?? raw[raw.length - 1]?.currency ?? "CAD";
   const days = raw.map((d) => ({
     date: d.date,
@@ -580,7 +621,7 @@ function DailyChart({
   rates,
   linkParams,
   selectedDay,
-  rangeDays,
+  range,
 }: {
   rows: RevenueDaily[];
   label: string;
@@ -588,14 +629,14 @@ function DailyChart({
   rates: FxRates;
   linkParams: string;
   selectedDay: string | null;
-  rangeDays: number;
+  range: ChartRange;
 }) {
-  const { days, currency } = toChartDays(rows, displayCurrency, rates, rangeDays);
+  const { days, currency } = toChartDays(rows, displayCurrency, rates, range.start);
   if (days.length === 0) return null;
-  const granularity = granularityFor(rangeDays);
+  const granularity = granularityFor(range.days);
   return (
     <BarChart
-      title={`${label} · ${rangeTitle(rangeDays)} (${currency})`}
+      title={`${label} · ${range.title} (${currency})`}
       days={bucketDays(days, granularity)}
       currency={currency}
       linkParams={linkParams}
@@ -613,7 +654,7 @@ function CombinedChart({
   rates,
   linkParams,
   selectedDay,
-  rangeDays,
+  range,
 }: {
   shopRows: RevenueDaily[];
   amazonRows: RevenueDaily[];
@@ -621,23 +662,22 @@ function CombinedChart({
   rates: FxRates;
   linkParams: string;
   selectedDay: string | null;
-  rangeDays: number;
+  range: ChartRange;
 }) {
   const byDate = new Map<string, ChartDay>();
   for (const row of [...shopRows, ...amazonRows]) {
+    if (row.date < range.start) continue;
     const existing = byDate.get(row.date) ?? { date: row.date, revenue: 0, orders: 0 };
     existing.revenue += convertCurrency(row.revenue, row.currency, displayCurrency, rates);
     existing.orders += row.orders;
     byDate.set(row.date, existing);
   }
-  const days = [...byDate.values()]
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(-rangeDays);
+  const days = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
   if (days.length === 0) return null;
-  const granularity = granularityFor(rangeDays);
+  const granularity = granularityFor(range.days);
   return (
     <BarChart
-      title={`All channels · ${rangeTitle(rangeDays)} (${displayCurrency})`}
+      title={`All channels · ${range.title} (${displayCurrency})`}
       days={bucketDays(days, granularity)}
       currency={displayCurrency}
       linkParams={linkParams}

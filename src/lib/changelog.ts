@@ -10,6 +10,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-03",
+    title: "Revenue: MTD & YTD",
+    items: [
+      "The Revenue range picker gained Month-to-Date and Year-to-Date — MTD shows each day since the 1st, YTD shows each month since January 1st.",
+    ],
+  },
+  {
     date: "2026-11-30",
     title: "Mobile overhaul",
     items: [
