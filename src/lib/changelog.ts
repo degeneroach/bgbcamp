@@ -10,6 +10,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-04",
+    title: "Revenue: custom date range",
+    items: [
+      "Pick any From–To date range on the Revenue page and hit Go — the charts, totals, and day breakdowns follow it.",
+      "Hover tooltips on the first and last bars no longer get cut off at the chart's edge.",
+    ],
+  },
+  {
     date: "2026-12-03",
     title: "Revenue: MTD & YTD",
     items: [

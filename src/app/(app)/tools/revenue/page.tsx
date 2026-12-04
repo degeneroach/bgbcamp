@@ -13,6 +13,7 @@ import {
   yesterdayVancouver,
 } from "@/lib/revenue";
 import { RevenueRefresh } from "@/components/revenue-refresh";
+import { RevenueDateRange } from "@/components/revenue-date-range";
 import { FALLBACK_RATES, convertCurrency, type FxRates } from "@/lib/currency";
 import { Card } from "@/components/ui/card";
 import { timeAgo } from "@/lib/format";
@@ -83,6 +84,8 @@ const RANGES = [
 export interface ChartRange {
   /** First day shown, inclusive (YYYY-MM-DD). */
   start: string;
+  /** Last day shown, inclusive (YYYY-MM-DD). */
+  end: string;
   /** Span length in days — drives day/week/month bucketing. */
   days: number;
   /** Chart title suffix, e.g. "month to date". */
@@ -95,6 +98,7 @@ function resolveRange(key: string, days: number | null, today: string): ChartRan
   if (key === "mtd") {
     return {
       start: `${today.slice(0, 7)}-01`,
+      end: today,
       days: Number(today.slice(8, 10)),
       title: "month to date",
     };
@@ -108,6 +112,7 @@ function resolveRange(key: string, days: number | null, today: string): ChartRan
     );
     return {
       start: `${today.slice(0, 4)}-01-01`,
+      end: today,
       days: Math.round((now - jan1) / 86400000) + 1,
       title: "year to date",
     };
@@ -117,17 +122,40 @@ function resolveRange(key: string, days: number | null, today: string): ChartRan
   start.setUTCDate(start.getUTCDate() - (span - 1));
   return {
     start: start.toISOString().slice(0, 10),
+    end: today,
     days: span,
     title: span === 90 ? "last quarter" : span === 365 ? "last year" : `last ${span} days`,
+  };
+}
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function customRange(from: string, to: string): ChartRange {
+  const toUtc = (d: string) =>
+    Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10)));
+  const fmt = (d: string) =>
+    new Date(`${d}T12:00:00`).toLocaleString("en-US", { month: "short", day: "numeric" });
+  return {
+    start: from,
+    end: to,
+    days: Math.round((toUtc(to) - toUtc(from)) / 86400000) + 1,
+    title: `${fmt(from)} – ${fmt(to)}, ${to.slice(0, 4)}`,
   };
 }
 
 export default async function RevenuePage({
   searchParams,
 }: {
-  searchParams: Promise<{ channel?: string; cur?: string; d?: string; range?: string }>;
+  searchParams: Promise<{
+    channel?: string;
+    cur?: string;
+    d?: string;
+    range?: string;
+    from?: string;
+    to?: string;
+  }>;
 }) {
-  const { channel, cur, d, range } = await searchParams;
+  const { channel, cur, d, range, from, to } = await searchParams;
   const { role, organization } = await requireCurrentUser();
   if (role !== "owner" && role !== "admin") notFound();
   const activeChannel = CHANNELS.find((c) => c.key === channel)?.key ?? "all";
@@ -136,10 +164,20 @@ export default async function RevenuePage({
     : "Native";
   const selectedDay = /^\d{4}-\d{2}-\d{2}$/.test(d ?? "") ? d! : null;
   const activeRange = RANGES.find((r) => r.key === range) ?? RANGES[0];
-  const chartRange = resolveRange(activeRange.key, activeRange.days, todayVancouver());
+  // A valid ?from/?to pair overrides the preset ranges.
+  const isCustom = ISO_DAY.test(from ?? "") && ISO_DAY.test(to ?? "") && from! <= to!;
+  const chartRange = isCustom
+    ? customRange(from!, to!)
+    : resolveRange(activeRange.key, activeRange.days, todayVancouver());
   // Query-string base so channel/currency/range/day selections survive
   // each other.
-  const linkParams = `channel=${activeChannel}${displayCur !== "Native" ? `&cur=${displayCur}` : ""}${activeRange.key !== "14" ? `&range=${activeRange.key}` : ""}`;
+  const linkParams = `channel=${activeChannel}${displayCur !== "Native" ? `&cur=${displayCur}` : ""}${
+    isCustom
+      ? `&from=${from}&to=${to}`
+      : activeRange.key !== "14"
+        ? `&range=${activeRange.key}`
+        : ""
+  }`;
 
   // Live ECB rates for the USD/CAD view toggle.
   let rates: FxRates = FALLBACK_RATES;
@@ -245,7 +283,7 @@ export default async function RevenuePage({
               href={`/tools/revenue?channel=${activeChannel}${displayCur !== "Native" ? `&cur=${displayCur}` : ""}${r.key !== "14" ? `&range=${r.key}` : ""}`}
               className={cn(
                 "px-3 py-1.5 text-xs font-medium transition-colors",
-                activeRange.key === r.key
+                !isCustom && activeRange.key === r.key
                   ? "bg-primary text-primary-foreground"
                   : "text-muted-foreground hover:bg-muted"
               )}
@@ -254,6 +292,12 @@ export default async function RevenuePage({
             </Link>
           ))}
         </div>
+        <RevenueDateRange
+          channel={activeChannel}
+          cur={displayCur !== "Native" ? displayCur : null}
+          from={isCustom ? from! : null}
+          to={isCustom ? to! : null}
+        />
         {displayCur !== "Native" && (
           <span className="text-[11px] text-muted-foreground">
             1 USD = {convertCurrency(1, "USD", "CAD", rates).toFixed(4)} CAD (ECB daily)
@@ -516,8 +560,13 @@ function BarChart({
             ))}
             <div className="absolute inset-x-0 bottom-0 border-t border-border" aria-hidden />
             <div className="absolute inset-0 flex items-end gap-1">
-              {days.map((d) => {
+              {days.map((d, i) => {
                 const selected = clickable && selectedDay === d.date;
+                // Tooltips on edge bars anchor to the bar's edge instead of
+                // centering, so they never clip outside the chart.
+                const edge = days.length > 1 ? i / (days.length - 1) : 0.5;
+                const tooltipPos =
+                  edge < 0.25 ? "left-0" : edge > 0.75 ? "right-0" : "left-1/2 -translate-x-1/2";
                 const bar = (
                   <>
                     <div
@@ -531,7 +580,12 @@ function BarChart({
                         height: `${Math.max((d.revenue / max) * 100, d.revenue > 0 ? 1.5 : 0)}%`,
                       }}
                     />
-                    <div className="pointer-events-none absolute left-1/2 top-1 z-10 hidden -translate-x-1/2 whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-[11px] shadow-md group-hover:block">
+                    <div
+                      className={cn(
+                        "pointer-events-none absolute top-1 z-10 hidden whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-[11px] shadow-md group-hover:block",
+                        tooltipPos
+                      )}
+                    >
                       <div className="font-semibold tabular-nums">{money(d.revenue, currency)}</div>
                       <div className="text-muted-foreground">
                         {tooltipLabel(d.date)} · {d.orders} {d.orders === 1 ? "order" : "orders"}
@@ -598,10 +652,10 @@ function toChartDays(
   rows: RevenueDaily[],
   displayCurrency: string | null,
   rates: FxRates,
-  startDate: string
+  range: ChartRange
 ): { days: ChartDay[]; currency: string } {
   const raw = rows
-    .filter((r) => r.date >= startDate)
+    .filter((r) => r.date >= range.start && r.date <= range.end)
     .sort((a, b) => a.date.localeCompare(b.date));
   const currency = displayCurrency ?? raw[raw.length - 1]?.currency ?? "CAD";
   const days = raw.map((d) => ({
@@ -631,7 +685,7 @@ function DailyChart({
   selectedDay: string | null;
   range: ChartRange;
 }) {
-  const { days, currency } = toChartDays(rows, displayCurrency, rates, range.start);
+  const { days, currency } = toChartDays(rows, displayCurrency, rates, range);
   if (days.length === 0) return null;
   const granularity = granularityFor(range.days);
   return (
@@ -666,7 +720,7 @@ function CombinedChart({
 }) {
   const byDate = new Map<string, ChartDay>();
   for (const row of [...shopRows, ...amazonRows]) {
-    if (row.date < range.start) continue;
+    if (row.date < range.start || row.date > range.end) continue;
     const existing = byDate.get(row.date) ?? { date: row.date, revenue: 0, orders: 0 };
     existing.revenue += convertCurrency(row.revenue, row.currency, displayCurrency, rates);
     existing.orders += row.orders;
