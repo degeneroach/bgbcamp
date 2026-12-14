@@ -7,6 +7,7 @@ import { requireCurrentUser } from "@/lib/current-user";
 import { logActivity } from "@/lib/activity";
 import { sanitizeHtml } from "@/lib/sanitize";
 import { htmlToExcerpt } from "@/lib/mentions";
+import { projectAccessError } from "@/lib/projects";
 
 export async function toggleProjectNotifications(
   projectId: string,
@@ -15,6 +16,10 @@ export async function toggleProjectNotifications(
 ) {
   const { userId } = await requireCurrentUser();
   const supabase = await createClient();
+
+  // The upsert CREATES a membership row when none exists, so without this
+  // check it doubled as a self-add-to-any-project backdoor.
+  if (await projectAccessError(supabase, projectId)) return;
 
   await supabase
     .from("project_members")
@@ -32,7 +37,19 @@ export async function addProjectMember(
   projectSlug: string,
   userId: string
 ) {
+  const { organization } = await requireCurrentUser();
   const supabase = await createClient();
+  // Only someone already on the project (or an owner/admin) may manage its
+  // members — otherwise any org member could add themselves to any project.
+  if (await projectAccessError(supabase, projectId)) return;
+  // And the person being added must belong to the organization.
+  const { data: member } = await supabase
+    .from("organization_members")
+    .select("user_id")
+    .eq("organization_id", organization.id)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (!member) return;
   await supabase
     .from("project_members")
     .upsert(
@@ -49,7 +66,9 @@ export async function removeProjectMember(
   projectSlug: string,
   userId: string
 ) {
+  await requireCurrentUser();
   const supabase = await createClient();
+  if (await projectAccessError(supabase, projectId)) return;
   await supabase
     .from("project_members")
     .delete()
@@ -79,6 +98,9 @@ export async function updateProjectSettings(
 
   const { userId, organization } = await requireCurrentUser();
   const supabase = await createClient();
+
+  const denied = await projectAccessError(supabase, projectId);
+  if (denied) return { ok: false, error: denied };
 
   const { data: existing } = await supabase
     .from("projects")
@@ -118,6 +140,8 @@ export async function archiveProject(projectId: string) {
   const { userId, organization } = await requireCurrentUser();
   const supabase = await createClient();
 
+  if (await projectAccessError(supabase, projectId)) redirect("/");
+
   const { data: project } = await supabase
     .from("projects")
     .select("name")
@@ -141,7 +165,10 @@ export async function archiveProject(projectId: string) {
 }
 
 export async function restoreProject(projectId: string): Promise<{ ok: boolean; error?: string }> {
+  await requireCurrentUser();
   const supabase = await createClient();
+  const denied = await projectAccessError(supabase, projectId);
+  if (denied) return { ok: false, error: denied };
   const { error } = await supabase.from("projects").update({ archived: false }).eq("id", projectId);
   if (error) return { ok: false, error: error.message };
   revalidatePath("/");
@@ -155,6 +182,13 @@ export async function updateProjectLogo(
 ): Promise<{ ok: boolean; error?: string }> {
   await requireCurrentUser();
   const supabase = await createClient();
+
+  const denied = await projectAccessError(supabase, projectId);
+  if (denied) return { ok: false, error: denied };
+
+  if (logoUrl !== null && !/^https:\/\//i.test(logoUrl)) {
+    return { ok: false, error: "Invalid logo URL." };
+  }
 
   const { error } = await supabase
     .from("projects")

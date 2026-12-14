@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireCurrentUser } from "@/lib/current-user";
+import { projectAccessError } from "@/lib/projects";
 import { logActivity } from "@/lib/activity";
 import { sanitizeHtml } from "@/lib/sanitize";
 import { extractMentionIds, htmlToExcerpt } from "@/lib/mentions";
@@ -24,6 +25,51 @@ function taskPaths(projectSlug: string, taskId?: string) {
   if (taskId) revalidatePath(`/projects/${projectSlug}/tasks/${taskId}`);
 }
 
+type Supa = Awaited<ReturnType<typeof createClient>>;
+
+// Permission checks resolve the entity's real project from the database;
+// the client-sent projectId/projectSlug params are used for cache paths and
+// labels only. Each returns an error message or null, plus the verified
+// project id for activity logging.
+async function taskAccess(
+  supabase: Supa,
+  taskId: string
+): Promise<{ error: string | null; projectId: string }> {
+  const { data: task } = await supabase
+    .from("tasks")
+    .select("project_id")
+    .eq("id", taskId)
+    .maybeSingle();
+  if (!task) return { error: "Task not found.", projectId: "" };
+  return { error: await projectAccessError(supabase, task.project_id), projectId: task.project_id };
+}
+
+async function listAccess(
+  supabase: Supa,
+  taskListId: string
+): Promise<{ error: string | null; projectId: string }> {
+  const { data: list } = await supabase
+    .from("task_lists")
+    .select("project_id")
+    .eq("id", taskListId)
+    .maybeSingle();
+  if (!list) return { error: "List not found.", projectId: "" };
+  return { error: await projectAccessError(supabase, list.project_id), projectId: list.project_id };
+}
+
+async function groupAccess(
+  supabase: Supa,
+  groupId: string
+): Promise<{ error: string | null; projectId: string }> {
+  const { data: group } = await supabase
+    .from("task_groups")
+    .select("task_list_id")
+    .eq("id", groupId)
+    .maybeSingle();
+  if (!group) return { error: "Group not found.", projectId: "" };
+  return listAccess(supabase, group.task_list_id);
+}
+
 export async function createTaskList(
   projectId: string,
   projectSlug: string,
@@ -35,6 +81,9 @@ export async function createTaskList(
 
   const { userId, organization } = await requireCurrentUser();
   const supabase = await createClient();
+
+  const denied = await projectAccessError(supabase, projectId);
+  if (denied) return { ok: false, error: denied };
 
   const { count } = await supabase
     .from("task_lists")
@@ -82,6 +131,10 @@ export async function renameTaskList(
     .eq("id", taskListId)
     .single();
 
+  if (!existing) return { ok: false, error: "List not found." };
+  const denied = await projectAccessError(supabase, existing.project_id);
+  if (denied) return { ok: false, error: denied };
+
   const trimmedName = name.trim();
   const { error } = await supabase
     .from("task_lists")
@@ -112,6 +165,9 @@ export async function archiveTaskList(
 ): Promise<ActionResult> {
   const supabase = await createClient();
 
+  const { error: denied } = await listAccess(supabase, taskListId);
+  if (denied) return { ok: false, error: denied };
+
   const { error } = await supabase
     .from("task_lists")
     .update({ archived_at: new Date().toISOString() })
@@ -130,6 +186,9 @@ export async function restoreTaskList(
 ): Promise<ActionResult> {
   const supabase = await createClient();
 
+  const { error: denied } = await listAccess(supabase, taskListId);
+  if (denied) return { ok: false, error: denied };
+
   const { error } = await supabase
     .from("task_lists")
     .update({ archived_at: null })
@@ -147,6 +206,19 @@ export async function reorderTaskLists(
   orderedListIds: string[]
 ): Promise<ActionResult> {
   const supabase = await createClient();
+
+  if (orderedListIds.length === 0) return { ok: true };
+  // All lists must belong to one project the caller can access.
+  const { data: lists } = await supabase
+    .from("task_lists")
+    .select("project_id")
+    .in("id", orderedListIds);
+  const projectIds = [...new Set((lists ?? []).map((l) => l.project_id))];
+  if (projectIds.length !== 1) {
+    return { ok: false, error: "Lists must belong to a single project." };
+  }
+  const denied = await projectAccessError(supabase, projectIds[0]);
+  if (denied) return { ok: false, error: denied };
 
   const results = await Promise.all(
     orderedListIds.map((id, index) =>
@@ -170,6 +242,24 @@ export async function reorderTasks(
   orderedTasks: { id: string; groupId: string | null }[]
 ): Promise<ActionResult> {
   const supabase = await createClient();
+
+  const { error: denied, projectId } = await listAccess(supabase, taskListId);
+  if (denied) return { ok: false, error: denied };
+  // Every task being placed must already live in the same project as the
+  // target list — this call must not become a cross-project move.
+  if (orderedTasks.length > 0) {
+    const { data: rows } = await supabase
+      .from("tasks")
+      .select("id, project_id")
+      .in("id", orderedTasks.map((t) => t.id));
+    if (
+      !rows ||
+      rows.length !== orderedTasks.length ||
+      rows.some((r) => r.project_id !== projectId)
+    ) {
+      return { ok: false, error: "Tasks must belong to the list's project." };
+    }
+  }
 
   const results = await Promise.all(
     orderedTasks.map((task, index) =>
@@ -195,6 +285,8 @@ export async function createTaskGroup(
   if (name.trim().length < 1) return { ok: false, error: "Give the group a name." };
   await requireCurrentUser();
   const supabase = await createClient();
+  const { error: denied } = await listAccess(supabase, taskListId);
+  if (denied) return { ok: false, error: denied };
   const { count } = await supabase
     .from("task_groups")
     .select("id", { count: "exact", head: true })
@@ -215,6 +307,8 @@ export async function renameTaskGroup(
   if (name.trim().length < 1) return { ok: false, error: "Give the group a name." };
   await requireCurrentUser();
   const supabase = await createClient();
+  const { error: denied } = await groupAccess(supabase, groupId);
+  if (denied) return { ok: false, error: denied };
   const { error } = await supabase
     .from("task_groups")
     .update({ name: name.trim() })
@@ -231,6 +325,8 @@ export async function deleteTaskGroup(
 ): Promise<ActionResult> {
   await requireCurrentUser();
   const supabase = await createClient();
+  const { error: denied } = await groupAccess(supabase, groupId);
+  if (denied) return { ok: false, error: denied };
   const { error } = await supabase.from("task_groups").delete().eq("id", groupId);
   if (error) return { ok: false, error: error.message };
   revalidatePath(`/projects/${projectSlug}`);
@@ -250,6 +346,14 @@ export async function createTask(
   const { userId, organization } = await requireCurrentUser();
   const supabase = await createClient();
 
+  // Derive the project from the target list — don't trust the client's
+  // projectId for the row (it must match the list's real project).
+  const { error: denied, projectId: listProjectId } = await listAccess(supabase, taskListId);
+  if (denied) return { ok: false, error: denied };
+  if (listProjectId !== projectId) {
+    return { ok: false, error: "List doesn't belong to this project." };
+  }
+
   const { count } = await supabase
     .from("tasks")
     .select("id", { count: "exact", head: true })
@@ -258,7 +362,7 @@ export async function createTask(
   const { data: task, error } = await supabase
     .from("tasks")
     .insert({
-      project_id: projectId,
+      project_id: listProjectId,
       task_list_id: taskListId,
       title: title.trim(),
       created_by: userId,
@@ -292,6 +396,10 @@ export async function deleteTask(
   const { userId, organization } = await requireCurrentUser();
   const supabase = await createClient();
 
+  const { error: denied, projectId: realProjectId } = await taskAccess(supabase, taskId);
+  if (denied) return { ok: false, error: denied };
+
+
   // Comments, images, files, assignees, and boosts all cascade via FKs.
   const { error } = await supabase.from("tasks").delete().eq("id", taskId);
 
@@ -299,7 +407,7 @@ export async function deleteTask(
 
   await logActivity(supabase, {
     organizationId: organization.id,
-    projectId,
+    projectId: realProjectId,
     actorId: userId,
     entityType: "task",
     entityId: taskId,
@@ -321,6 +429,10 @@ export async function toggleTaskCompleted(
   const { userId, organization } = await requireCurrentUser();
   const supabase = await createClient();
 
+  const { error: denied, projectId: realProjectId } = await taskAccess(supabase, taskId);
+  if (denied) return { ok: false, error: denied };
+
+
   const { error } = await supabase
     .from("tasks")
     .update({ completed_at: completed ? new Date().toISOString() : null })
@@ -330,7 +442,7 @@ export async function toggleTaskCompleted(
 
   await logActivity(supabase, {
     organizationId: organization.id,
-    projectId,
+    projectId: realProjectId,
     actorId: userId,
     entityType: "task",
     entityId: taskId,
@@ -360,6 +472,10 @@ export async function updateTask(
   const { data: existing } = await supabase.from("tasks").select("*").eq("id", taskId).single();
 
   if (!existing) return { ok: false, error: "Task not found." };
+  const denied = await projectAccessError(supabase, existing.project_id);
+  if (denied) return { ok: false, error: denied };
+  // Trust the task's own project, not the client-sent one.
+  const realProjectId = existing.project_id;
 
   const update: Partial<Task> = {};
   if (input.title !== undefined) update.title = input.title.trim();
@@ -381,7 +497,7 @@ export async function updateTask(
     if (newMentions.length > 0) {
       const mentionRecipients = await createMentionNotifications(supabase, {
         organizationId: organization.id,
-        projectId,
+        projectId: realProjectId,
         actorId: userId,
         mentionedUserIds: newMentions,
         entityType: "task",
@@ -407,7 +523,7 @@ export async function updateTask(
   if (titleChanged || descriptionChanged) {
     await logActivity(supabase, {
       organizationId: organization.id,
-      projectId,
+      projectId: realProjectId,
       actorId: userId,
       entityType: "task",
       entityId: taskId,
@@ -428,7 +544,7 @@ export async function updateTask(
   if (input.dueDate !== undefined && input.dueDate !== existing.due_date) {
     await logActivity(supabase, {
       organizationId: organization.id,
-      projectId,
+      projectId: realProjectId,
       actorId: userId,
       entityType: "task",
       entityId: taskId,
@@ -451,6 +567,9 @@ export async function addTaskAssignee(
   const { userId: actorId, organization } = await requireCurrentUser();
   const supabase = await createClient();
 
+  const { error: denied, projectId: realProjectId } = await taskAccess(supabase, taskId);
+  if (denied) return { ok: false, error: denied };
+
   const { error } = await supabase
     .from("task_assignees")
     .upsert({ task_id: taskId, user_id: userId }, { onConflict: "task_id,user_id" });
@@ -465,7 +584,7 @@ export async function addTaskAssignee(
 
   await logActivity(supabase, {
     organizationId: organization.id,
-    projectId,
+    projectId: realProjectId,
     actorId,
     entityType: "task",
     entityId: taskId,
@@ -483,6 +602,9 @@ export async function removeTaskAssignee(
   userId: string
 ): Promise<ActionResult> {
   const supabase = await createClient();
+
+  const { error: denied } = await taskAccess(supabase, taskId);
+  if (denied) return { ok: false, error: denied };
 
   const { error } = await supabase
     .from("task_assignees")
@@ -509,6 +631,9 @@ export async function createTaskComment(
   const { userId, profile, organization } = await requireCurrentUser();
   const supabase = await createClient();
 
+  const { error: denied, projectId: realProjectId } = await taskAccess(supabase, taskId);
+  if (denied) return { ok: false, error: denied };
+
   const { data: comment, error } = await supabase
     .from("task_comments")
     .insert({ task_id: taskId, author_id: userId, body: cleaned })
@@ -519,7 +644,7 @@ export async function createTaskComment(
 
   await logActivity(supabase, {
     organizationId: organization.id,
-    projectId,
+    projectId: realProjectId,
     actorId: userId,
     entityType: "task_comment",
     entityId: taskId,
@@ -529,7 +654,7 @@ export async function createTaskComment(
 
   const mentionRecipients = await createMentionNotifications(supabase, {
     organizationId: organization.id,
-    projectId,
+    projectId: realProjectId,
     actorId: userId,
     mentionedUserIds: extractMentionIds(cleaned),
     entityType: "task_comment",
@@ -608,6 +733,15 @@ export async function recordTaskImage(
   const { userId, organization } = await requireCurrentUser();
   const supabase = await createClient();
 
+  const { error: denied, projectId: realProjectId } = await taskAccess(supabase, taskId);
+  if (denied) return { ok: false, error: denied };
+  // The URL is rendered in <img src> and the lightbox — only https, and the
+  // storage path must be a plain relative object key.
+  if (!/^https:\/\//i.test(url)) return { ok: false, error: "Invalid image URL." };
+  if (storagePath.includes("..") || storagePath.startsWith("/")) {
+    return { ok: false, error: "Invalid storage path." };
+  }
+
   const { error } = await supabase.from("task_images").insert({
     task_id: taskId,
     storage_path: storagePath,
@@ -619,7 +753,7 @@ export async function recordTaskImage(
 
   await logActivity(supabase, {
     organizationId: organization.id,
-    projectId,
+    projectId: realProjectId,
     actorId: userId,
     entityType: "task_image",
     entityId: taskId,
@@ -637,10 +771,22 @@ export async function deleteTaskImage(
   projectSlug: string,
   taskId: string
 ): Promise<ActionResult> {
+  await requireCurrentUser();
   const supabase = await createClient();
-  await supabase.storage.from("task-images").remove([storagePath]);
-  const { error } = await supabase.from("task_images").delete().eq("id", imageId);
+  // Delete the row FIRST under RLS (uploader-or-admin) and use ITS stored
+  // path — never the client-sent one, which could name any object in the
+  // bucket. Only a successful row delete authorizes removing the object.
+  const { data: removed, error } = await supabase
+    .from("task_images")
+    .delete()
+    .eq("id", imageId)
+    .select("storage_path");
   if (error) return { ok: false, error: error.message };
+  if (!removed || removed.length === 0) {
+    return { ok: false, error: "Image not found, or not yours to delete." };
+  }
+  void storagePath;
+  await supabase.storage.from("task-images").remove(removed.map((r) => r.storage_path));
   taskPaths(projectSlug, taskId);
   return { ok: true };
 }
@@ -654,6 +800,15 @@ export async function recordTaskFile(
 ): Promise<ActionResult> {
   const { userId, organization } = await requireCurrentUser();
   const supabase = await createClient();
+
+  const { error: denied, projectId: realProjectId } = await taskAccess(supabase, taskId);
+  if (denied) return { ok: false, error: denied };
+  // The URL lands in links, <video src>, and the PDF preview iframe — only
+  // https may pass, and the storage path must stay a relative object key.
+  if (!/^https:\/\//i.test(file.url)) return { ok: false, error: "Invalid file URL." };
+  if (file.storagePath.includes("..") || file.storagePath.startsWith("/")) {
+    return { ok: false, error: "Invalid storage path." };
+  }
 
   const { error } = await supabase.from("task_files").insert({
     task_id: taskId,
@@ -669,7 +824,7 @@ export async function recordTaskFile(
 
   await logActivity(supabase, {
     organizationId: organization.id,
-    projectId,
+    projectId: realProjectId,
     actorId: userId,
     entityType: "task",
     entityId: taskId,
@@ -693,10 +848,13 @@ export async function setBoost(
   const { userId, profile, organization } = await requireCurrentUser();
   const supabase = await createClient();
 
+  const { error: denied, projectId: realProjectId } = await taskAccess(supabase, taskId);
+  if (denied) return { ok: false, error: denied };
+
   const { error } = await supabase.from("boosts").upsert(
     {
       organization_id: organization.id,
-      project_id: projectId,
+      project_id: realProjectId,
       task_id: taskId,
       entity_type: entityType,
       entity_id: entityId,
@@ -741,7 +899,7 @@ export async function setBoost(
         organization_id: organization.id,
         recipient_id: recipientId,
         actor_id: userId,
-        project_id: projectId,
+        project_id: realProjectId,
         entity_type: "boost" as const,
         entity_id: entityId,
         task_id: taskId,
@@ -759,7 +917,7 @@ export async function setBoost(
 
   await logActivity(supabase, {
     organizationId: organization.id,
-    projectId,
+    projectId: realProjectId,
     actorId: userId,
     entityType: "task",
     entityId: taskId,
@@ -799,10 +957,20 @@ export async function deleteTaskFile(
   projectSlug: string,
   taskId: string
 ): Promise<ActionResult> {
+  await requireCurrentUser();
   const supabase = await createClient();
-  await supabase.storage.from("attachments").remove([storagePath]);
-  const { error } = await supabase.from("task_files").delete().eq("id", fileId);
+  // Row first, storage second, using the row's own path — see deleteTaskImage.
+  const { data: removed, error } = await supabase
+    .from("task_files")
+    .delete()
+    .eq("id", fileId)
+    .select("storage_path");
   if (error) return { ok: false, error: error.message };
+  if (!removed || removed.length === 0) {
+    return { ok: false, error: "File not found, or not yours to delete." };
+  }
+  void storagePath;
+  await supabase.storage.from("attachments").remove(removed.map((r) => r.storage_path));
   taskPaths(projectSlug, taskId);
   return { ok: true };
 }

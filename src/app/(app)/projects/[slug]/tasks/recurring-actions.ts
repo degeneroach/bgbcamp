@@ -5,6 +5,7 @@ import { format, parseISO } from "date-fns";
 import { createClient } from "@/lib/supabase/server";
 import { requireCurrentUser } from "@/lib/current-user";
 import { sanitizeHtml } from "@/lib/sanitize";
+import { projectAccessError } from "@/lib/projects";
 
 interface ActionResult {
   ok: boolean;
@@ -54,6 +55,20 @@ export async function createRecurringTask(
   const { userId, organization } = await requireCurrentUser();
   const supabase = await createClient();
 
+  // The template's project must be accessible to the caller, and the list
+  // must really belong to that project — the cron later materializes these
+  // with the service-role client, so bad parents would become real tasks.
+  const denied = await projectAccessError(supabase, input.projectId);
+  if (denied) return { ok: false, error: denied };
+  const { data: list } = await supabase
+    .from("task_lists")
+    .select("project_id")
+    .eq("id", input.taskListId)
+    .maybeSingle();
+  if (!list || list.project_id !== input.projectId) {
+    return { ok: false, error: "List doesn't belong to this project." };
+  }
+
   const { error } = await supabase.from("recurring_tasks").insert({
     organization_id: organization.id,
     project_id: input.projectId,
@@ -79,6 +94,14 @@ export async function setRecurringTaskActive(
 ): Promise<ActionResult> {
   await requireCurrentUser();
   const supabase = await createClient();
+  const { data: tpl } = await supabase
+    .from("recurring_tasks")
+    .select("project_id")
+    .eq("id", id)
+    .maybeSingle();
+  if (!tpl) return { ok: false, error: "Not found." };
+  const denied = await projectAccessError(supabase, tpl.project_id);
+  if (denied) return { ok: false, error: denied };
   // Re-activating recomputes next_run so a long-paused template doesn't
   // fire immediately for a date in the past.
   const update: { active: boolean; next_run?: string } = { active };
@@ -101,6 +124,14 @@ export async function setRecurringTaskActive(
 export async function deleteRecurringTask(id: string, projectSlug: string): Promise<ActionResult> {
   await requireCurrentUser();
   const supabase = await createClient();
+  const { data: tpl } = await supabase
+    .from("recurring_tasks")
+    .select("project_id")
+    .eq("id", id)
+    .maybeSingle();
+  if (!tpl) return { ok: false, error: "Not found." };
+  const denied = await projectAccessError(supabase, tpl.project_id);
+  if (denied) return { ok: false, error: denied };
   const { error } = await supabase.from("recurring_tasks").delete().eq("id", id);
   if (error) return { ok: false, error: error.message };
   revalidatePath(`/projects/${projectSlug}`);

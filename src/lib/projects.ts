@@ -27,6 +27,29 @@ export function canAccessProject(
   return ids === null || projectId === null || ids.has(projectId);
 }
 
+// Server-action guard: confirms the signed-in caller's organization owns the
+// project and (for plain members) that they're on its member list. Returns an
+// error message, or null when access is fine. Actions must resolve the
+// entity's REAL project from the database — never trust a client-sent
+// projectId for the permission check itself.
+export async function projectAccessError(
+  supabase: SupabaseClient<Database>,
+  projectId: string
+): Promise<string | null> {
+  const { userId, role, organization } = await requireCurrentUser();
+  const { data: project } = await supabase
+    .from("projects")
+    .select("id")
+    .eq("id", projectId)
+    .eq("organization_id", organization.id)
+    .maybeSingle();
+  if (!project) return "Project not found.";
+  const ids = await accessibleProjectIds(supabase, userId, role);
+  return canAccessProject(ids, projectId)
+    ? null
+    : "You don't have access to this project.";
+}
+
 export async function getProjectBySlug(
   supabase: SupabaseClient<Database>,
   organizationId: string,
