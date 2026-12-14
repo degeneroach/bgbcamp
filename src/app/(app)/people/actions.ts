@@ -152,12 +152,23 @@ export async function setWeeklyDigest(
   targetUserId: string,
   enabled: boolean
 ): Promise<TeamActionResult> {
-  const { role } = await requireCurrentUser();
+  const { role, organization } = await requireCurrentUser();
   if (role !== "owner" && role !== "admin") {
     return { ok: false, error: "Only admins can change digest settings." };
   }
+  // Profiles RLS only lets people update their OWN row, so the user-scoped
+  // client silently no-opped this admin toggle (0 rows matched, "ok" shown).
+  // Verify the target is a teammate, then write with the service role.
   const supabase = await createClient();
-  const { error } = await supabase
+  const { data: member } = await supabase
+    .from("organization_members")
+    .select("user_id")
+    .eq("organization_id", organization.id)
+    .eq("user_id", targetUserId)
+    .maybeSingle();
+  if (!member) return { ok: false, error: "That person isn't on the team." };
+  const admin = createAdminClient();
+  const { error } = await admin
     .from("profiles")
     .update({ weekly_digest: enabled })
     .eq("id", targetUserId);
