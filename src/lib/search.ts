@@ -11,6 +11,12 @@ export interface SearchResult {
   href: string;
 }
 
+// Escape a value for use inside a PostgREST .or() filter string: wrap in
+// double quotes with backslash-escaping, per PostgREST's quoting rules.
+function quoteFilterValue(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
 export async function runSearch(
   supabase: SupabaseClient<Database>,
   organizationId: string,
@@ -46,7 +52,12 @@ export async function runSearch(
       .from("profiles")
       .select("id, full_name, email, organization_members!inner(organization_id)")
       .eq("organization_members.organization_id", organizationId)
-      .or(`full_name.ilike.${like},email.ilike.${like}`)
+      // PostgREST's .or() treats commas/parens as filter grammar, so the
+      // pattern must be a quoted literal — otherwise searching “golf, balls”
+      // breaks the filter, and crafted input could widen it.
+      .or(
+        `full_name.ilike.${quoteFilterValue(like)},email.ilike.${quoteFilterValue(like)}`
+      )
       .limit(5),
   ]);
 
