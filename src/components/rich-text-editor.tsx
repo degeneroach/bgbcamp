@@ -25,7 +25,8 @@ import {
   TextQuote,
   Minus,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { sanitizeHtml } from "@/lib/sanitize";
 import { createClient } from "@/lib/supabase/client";
 import { createMentionSuggestion, type MentionCandidate } from "@/lib/tiptap-mention-suggestion";
 import { Video } from "@/lib/tiptap-video";
@@ -745,6 +746,13 @@ const GALLERY_STYLES =
 export function RichTextContent({ html, className }: { html: string; className?: string }) {
   const lightbox = useImageLightbox();
 
+  // Defense in depth: server actions sanitize before storing, but the
+  // database is also writable directly with the anon key (RLS permits org
+  // members), so never trust stored HTML at render time. Sanitize the raw
+  // content BEFORE the display transforms below, which add their own
+  // trusted figure/gallery wrappers.
+  const safeHtml = useMemo(() => sanitizeHtml(html), [html]);
+
   function handleClick(e: React.MouseEvent<HTMLDivElement>) {
     const target = e.target as HTMLElement;
     if (target.tagName === "IMG" && lightbox) {
@@ -762,7 +770,7 @@ export function RichTextContent({ html, className }: { html: string; className?:
     <div
       className={`prose prose-sm max-w-none dark:prose-invert [&_img]:cursor-zoom-in [&_img]:rounded-md [&_img]:max-h-96 [&_video]:my-2 [&_video]:max-h-96 [&_video]:rounded-md [&_hr]:my-4 [&_hr]:border-border ${GALLERY_STYLES} ${CAPTION_STYLES} ${className ?? ""}`}
       onClick={handleClick}
-      dangerouslySetInnerHTML={{ __html: decorateGoogleLinks(groupConsecutiveImages(html)) }}
+      dangerouslySetInnerHTML={{ __html: decorateGoogleLinks(groupConsecutiveImages(safeHtml)) }}
     />
   );
 }
