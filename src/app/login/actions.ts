@@ -21,7 +21,11 @@ export async function sendMagicLink(
 
     const { error } = await supabase.auth.signInWithOtp({
       email,
-      options: { emailRedirectTo: redirectTo },
+      // Sign-in only — never create an account. New teammates are invited
+      // from People → Invite, which provisions the user with the service
+      // role; without this, anyone on the internet could mint an account
+      // (and an organization) in the production database.
+      options: { emailRedirectTo: redirectTo, shouldCreateUser: false },
     });
 
     if (error) {
