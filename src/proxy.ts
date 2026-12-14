@@ -6,14 +6,24 @@ import { NextResponse, type NextRequest } from "next/server";
 const PUBLIC_PATHS = ["/login", "/auth/callback", "/golftown"];
 
 export async function proxy(request: NextRequest) {
+  // Vercel Cron requests carry no browser session, so the login redirect
+  // below was keeping /api/cron/* from ever running. The cron handlers do
+  // their own CRON_SECRET check and fail closed without it.
+  if (request.nextUrl.pathname.startsWith("/api/cron/")) {
+    return NextResponse.next();
+  }
+
   // Next.js prefetches every visible <Link> in the background. Each prefetch
   // would otherwise trigger a Supabase session check/refresh here; enough of
   // those firing close together race on the same rotating refresh token and
   // can get the whole session invalidated. Skip auth entirely for prefetches
-  // — the real navigation request still gets checked.
+  // — the real navigation request still gets checked. Never skip for /api:
+  // the headers are client-settable, and pages re-check auth while API
+  // handlers may not.
   if (
-    request.headers.get("next-router-prefetch") ||
-    request.headers.get("purpose") === "prefetch"
+    !request.nextUrl.pathname.startsWith("/api/") &&
+    (request.headers.get("next-router-prefetch") ||
+      request.headers.get("purpose") === "prefetch")
   ) {
     return NextResponse.next();
   }

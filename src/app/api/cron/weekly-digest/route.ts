@@ -19,8 +19,9 @@ function esc(s: string): string {
 }
 
 export async function GET(request: Request) {
+  // Fail closed — see recurring-tasks route.
   const secret = process.env.CRON_SECRET;
-  if (secret && request.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
     return new Response("Unauthorized", { status: 401 });
   }
   const apiKey = process.env.RESEND_API_KEY;

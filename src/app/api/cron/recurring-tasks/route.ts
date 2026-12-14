@@ -19,9 +19,11 @@ function advance(template: RecurringTask, from: string): string {
 }
 
 export async function GET(request: Request) {
-  // Vercel sends Authorization: Bearer <CRON_SECRET> when the env is set.
+  // Vercel sends Authorization: Bearer <CRON_SECRET>. Fail closed: without
+  // the env set, this endpoint would otherwise be an unauthenticated trigger
+  // for service-role writes.
   const secret = process.env.CRON_SECRET;
-  if (secret && request.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
     return new Response("Unauthorized", { status: 401 });
   }
 
