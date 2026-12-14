@@ -33,9 +33,10 @@ export function estimateFbaFeeUS(
     return { fee, tier: "Small standard" };
   }
 
-  // Dimensional weight applies from here (divisor 139).
+  // Dimensional weight (divisor 139) — per Amazon's rate card it applies to
+  // large standard only ABOVE 1 lb unit weight (and to large bulky).
   const dimWeight = (l * w * h) / 139;
-  const shipLb = Math.max(weightLb, dimWeight);
+  const shipLb = weightLb > 1 ? Math.max(weightLb, dimWeight) : weightLb;
 
   // Large standard: ≤ 18 x 14 x 8 in and ≤ 20 lb.
   if (l <= 18 && w <= 14 && h <= 8 && weightLb <= 20) {
@@ -65,9 +66,11 @@ export function estimateFbaFeeUS(
   }
 
   // Large bulky: ≤ 59 x 33 x 33 in, ≤ 50 lb, girth ≤ 130 in.
+  // Dimensional weight applies regardless of unit weight here.
   const girth = l + 2 * (w + h);
   if (l <= 59 && w <= 33 && h <= 33 && weightLb <= 50 && girth <= 130) {
-    const fee = 9.61 + Math.max(0, Math.ceil(shipLb) - 1) * 0.38;
+    const bulkyLb = Math.max(weightLb, dimWeight);
+    const fee = 9.61 + Math.max(0, Math.ceil(bulkyLb) - 1) * 0.38;
     return { fee: Math.round(fee * 100) / 100, tier: "Large bulky" };
   }
 

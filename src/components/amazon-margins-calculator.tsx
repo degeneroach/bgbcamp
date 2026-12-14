@@ -166,11 +166,16 @@ function computeSnapshot(d: Record<string, string>, rates: FxRates) {
   const effFba = isFbm
     ? 0
     : (d.fbaFee ?? "").trim() !== "" ? num(d.fbaFee) : estimatedFee;
+  // FBA with no entered fee AND no dims to estimate one: the profit shown
+  // would silently omit the whole fulfillment fee — surface a warning.
+  const feeMissing = !isFbm && effFba === 0;
   const priceN = num(d.price ?? "");
   const revenue = priceN + num(d.shippingCharge ?? "");
+  // Amazon charges the referral % on the total sales price — item price PLUS
+  // the shipping charge — so the fee base must match the revenue base.
   const referralFee =
     (d.referralMode || "percent") === "percent"
-      ? priceN * (num(d.referralValue ?? "15") / 100)
+      ? revenue * (num(d.referralValue ?? "15") / 100)
       : num(d.referralValue ?? "");
   const totalCost =
     toMarket(num(d.cogs ?? "") + num(d.inbound ?? "") + num(d.otherCosts ?? "") +
@@ -185,7 +190,7 @@ function computeSnapshot(d: Record<string, string>, rates: FxRates) {
   const adSpend = revenue * (num(d.tacos ?? "") / 100);
   const netProfit = netRevenue - totalCost - adSpend;
   const netMargin = netRevenue > 0 ? (netProfit / netRevenue) * 100 : 0;
-  return { price: priceN, netProfit, netMargin, currency: marketCur };
+  return { price: priceN, netProfit, netMargin, currency: marketCur, feeMissing };
 }
 
 // Small pill row for picking a currency (e.g. CAD / USD / £ GBP).
@@ -391,8 +396,10 @@ export function AmazonMarginsCalculator({
   const results = useMemo(() => {
     const priceN = num(price);
     const revenue = priceN + num(shippingCharge);
+    // Referral % applies to the total sales price (price + shipping charge),
+    // matching Amazon's fee base — not the item price alone.
     const referralFee =
-      referralMode === "percent" ? priceN * (num(referralValue) / 100) : num(referralValue);
+      referralMode === "percent" ? revenue * (num(referralValue) / 100) : num(referralValue);
     const amazonFees =
       referralFee + effectiveFbaFee + (fulfillment === "FBM" ? 0 : num(storageFee));
     const ownCosts = convertCurrency(
@@ -426,6 +433,7 @@ export function AmazonMarginsCalculator({
       netProfit,
       netMargin,
       roi,
+      ownCosts,
       hasOwnCosts: ownCosts > 0,
       tacosPct,
       adSpend,
@@ -968,9 +976,11 @@ export function AmazonMarginsCalculator({
               <span className="text-muted-foreground">Total Amazon fees</span>
               <span className="font-medium tabular-nums">−{money(disp(results.amazonFees), displayCurrency)}</span>
             </div>
+            {/* Own costs only — Amazon fees already have their own line
+                above, so the visible minus lines sum to the net profit. */}
             <div className="flex items-baseline justify-between text-sm">
-              <span className="text-muted-foreground">Total cost</span>
-              <span className="font-medium tabular-nums">−{money(disp(results.totalCost), displayCurrency)}</span>
+              <span className="text-muted-foreground">Your costs (COGS, inbound, other)</span>
+              <span className="font-medium tabular-nums">−{money(disp(results.ownCosts), displayCurrency)}</span>
             </div>
 
             <div className="my-1 border-t" />
@@ -1065,8 +1075,8 @@ export function AmazonMarginsCalculator({
             <div className="flex items-center gap-3 px-3 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
               <span className="min-w-0 flex-1">Product</span>
               <span className="w-20 shrink-0 text-right">Price</span>
-              <span className="w-16 shrink-0 text-right">Profit</span>
-              <span className="w-12 shrink-0 text-right">Margin</span>
+              <span className="w-16 shrink-0 text-right" title="Net profit after VAT and average TACOS ad spend">Profit*</span>
+              <span className="w-12 shrink-0 text-right" title="Net margin after VAT and average TACOS ad spend">Margin*</span>
               <span className="w-4 shrink-0" aria-hidden />
             </div>
           </div>
@@ -1104,6 +1114,14 @@ export function AmazonMarginsCalculator({
                           {calc.sku && (
                             <span className="ml-2 text-xs text-muted-foreground">{calc.sku}</span>
                           )}
+                          {stats.feeMissing && (
+                            <span
+                              className="ml-2 text-xs font-medium text-amber-600 dark:text-amber-500"
+                              title="FBA product with no fulfillment fee entered and no dimensions to estimate one — profit and margin omit the FBA fee"
+                            >
+                              ⚠ no FBA fee
+                            </span>
+                          )}
                         </span>
                         <InlinePriceInput
                           key={`${calc.id}:${calc.data.price ?? ""}`}
@@ -1140,6 +1158,10 @@ export function AmazonMarginsCalculator({
               </div>
             );
           })}
+          <p className="text-[11px] text-muted-foreground/70">
+            * Profit and margin are after VAT and average ad spend (TACOS) — the
+            calculator&apos;s headline &ldquo;Net profit&rdquo; above is before ads.
+          </p>
         </Card>
       )}
     </div>

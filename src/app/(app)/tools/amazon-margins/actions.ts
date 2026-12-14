@@ -77,8 +77,14 @@ export async function deleteMarginCalc(id: string): Promise<SaveResult> {
     .from("margin_calcs")
     .select("name, sku")
     .eq("id", id)
+    .eq("organization_id", organization.id)
     .maybeSingle();
-  const { error } = await supabase.from("margin_calcs").delete().eq("id", id);
+  if (!existing) return { ok: false, error: "Product not found." };
+  const { error } = await supabase
+    .from("margin_calcs")
+    .delete()
+    .eq("id", id)
+    .eq("organization_id", organization.id);
   if (error) return { ok: false, error: error.message };
   await logActivity(supabase, {
     organizationId: organization.id,
