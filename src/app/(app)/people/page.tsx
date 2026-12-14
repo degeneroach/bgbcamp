@@ -6,7 +6,7 @@ import { InviteMemberDialog } from "@/components/invite-member-dialog";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { displayName } from "@/lib/display-name";
-import { startOfDay } from "date-fns";
+import { teamToday } from "@/lib/format";
 import type { Profile, Role } from "@/types/database";
 
 export default async function PeoplePage() {
@@ -25,7 +25,7 @@ export default async function PeoplePage() {
       .eq("tasks.projects.organization_id", organization.id),
   ]);
 
-  const today = startOfDay(new Date()).toISOString().slice(0, 10);
+  const today = teamToday();
   const openByUser = new Map<string, number>();
   const overdueByUser = new Map<string, number>();
 

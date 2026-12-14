@@ -9,7 +9,7 @@ import { Card } from "@/components/ui/card";
 import { isTaskCompleted } from "@/lib/tasks";
 import { displayName } from "@/lib/display-name";
 import { cn } from "@/lib/utils";
-import { startOfDay, addDays } from "date-fns";
+import { teamToday } from "@/lib/format";
 import type { Task } from "@/types/database";
 
 type AssignedTask = Task & {
@@ -167,8 +167,8 @@ export default async function MyTasksPage({
     .slice(0, 15);
 
   const sortByAssigned = filters.sort === "assigned";
-  const today = startOfDay(new Date()).toISOString().slice(0, 10);
-  const weekOut = addDays(startOfDay(new Date()), 7).toISOString().slice(0, 10);
+  const today = teamToday();
+  const weekOut = teamToday(7);
 
   const byDue = (a: AssignedTask, b: AssignedTask) =>
     (a.due_date ?? "9999").localeCompare(b.due_date ?? "9999");

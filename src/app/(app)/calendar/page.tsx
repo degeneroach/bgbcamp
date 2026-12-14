@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { accessibleProjectIds, canAccessProject, getOrganizationMembers } from "@/lib/projects";
 import { DueDateCalendar, type CalendarTask } from "@/components/due-date-calendar";
 import { addDays, endOfMonth, endOfWeek, startOfMonth, startOfWeek } from "date-fns";
+import { teamToday } from "@/lib/format";
 import type { CalendarEvent, Profile, Project, Task } from "@/types/database";
 
 export const metadata = {
@@ -21,9 +22,11 @@ export default async function CalendarPage({
 
   // Month being viewed (?m=YYYY-MM), padded to full display weeks so tasks
   // on the leading/trailing days of adjacent months still show.
+  // Default to the team-timezone month: the server runs in UTC, where the
+  // next month starts at 4pm Vancouver time on the month's last day.
   const monthStart = /^\d{4}-\d{2}$/.test(m ?? "")
     ? new Date(`${m}-01T00:00:00`)
-    : startOfMonth(new Date());
+    : new Date(`${teamToday().slice(0, 7)}-01T00:00:00`);
   const rangeStart = startOfWeek(startOfMonth(monthStart));
   const rangeEnd = addDays(endOfWeek(endOfMonth(monthStart)), 1);
   const fromDate = rangeStart.toISOString().slice(0, 10);

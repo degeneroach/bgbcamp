@@ -5,7 +5,7 @@ import { PersonActivityView, type TaskWithProject } from "@/components/person-ac
 import type { ActivityEventWithRelations } from "@/components/activity-item";
 import { accessibleProjectIds, canAccessProject } from "@/lib/projects";
 import { isTaskCompleted } from "@/lib/tasks";
-import { startOfDay } from "date-fns";
+import { teamToday } from "@/lib/format";
 import type { Profile, Role } from "@/types/database";
 
 export default async function PersonPage({
@@ -63,7 +63,7 @@ export default async function PersonPage({
     task.commentCount = commentCounts.get(task.id) ?? 0;
   }
 
-  const today = startOfDay(new Date()).toISOString().slice(0, 10);
+  const today = teamToday();
 
   const overdueTasks = allTasks.filter(
     (t) => !isTaskCompleted(t) && t.due_date && t.due_date < today
