@@ -27,7 +27,11 @@ export default async function ProjectTasksPage({
   const [{ data: tasks }, { data: groupRows }] = await Promise.all([
     supabase
       .from("tasks")
-      .select("*")
+      // Board cards never render the description, and it's by far the
+      // heaviest column (full rich-text HTML per task) — leave it out.
+      .select(
+        "id, project_id, task_list_id, group_id, title, created_by, due_date, position, completed_at, created_at, updated_at"
+      )
       .eq("project_id", project.id)
       .order("position", { ascending: true }),
     listIds.length

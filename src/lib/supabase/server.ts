@@ -1,8 +1,13 @@
+import { cache } from "react";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import type { Database } from "@/types/database";
 
-export async function createClient() {
+// cache() makes this a per-request singleton: layout, page, and libs all
+// get the SAME client instance, which lets React-cached helpers that take
+// the client as an argument (getProjectBySlug, accessibleProjectIds)
+// deduplicate their queries across layout and page renders.
+export const createClient = cache(async () => {
   const cookieStore = await cookies();
 
   return createServerClient<Database>(
@@ -27,4 +32,4 @@ export async function createClient() {
       },
     }
   );
-}
+});

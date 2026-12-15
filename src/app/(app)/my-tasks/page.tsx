@@ -129,7 +129,9 @@ export default async function MyTasksPage({
   const { data: assignments } = await supabase
     .from("task_assignees")
     .select(
-      "created_at, tasks!inner(*, projects!inner(id, name, slug, color, logo_url, organization_id, archived))"
+      // Explicit columns: the row list never shows descriptions, and
+      // description_html is the heaviest column on the tasks table.
+      "created_at, tasks!inner(id, project_id, task_list_id, group_id, title, created_by, due_date, position, completed_at, created_at, updated_at, projects!inner(id, name, slug, color, logo_url, organization_id, archived))"
     )
     .eq("user_id", viewedId)
     .eq("tasks.projects.organization_id", organization.id)

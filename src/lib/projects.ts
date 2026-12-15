@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { notFound } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireCurrentUser } from "@/lib/current-user";
@@ -5,18 +6,21 @@ import type { Database, Profile, Project, ProjectMember, Role } from "@/types/da
 
 // Access rule: owners/admins see every project; members only see projects
 // they're listed on (Settings → Members). Returns null for "all projects".
-export async function accessibleProjectIds(
-  supabase: SupabaseClient<Database>,
-  userId: string,
-  role: Role
-): Promise<Set<string> | null> {
-  if (role === "owner" || role === "admin") return null;
-  const { data } = await supabase
-    .from("project_members")
-    .select("project_id")
-    .eq("user_id", userId);
-  return new Set((data ?? []).map((r) => r.project_id));
-}
+// cache(): layout and page both ask during one request — query runs once.
+export const accessibleProjectIds = cache(
+  async (
+    supabase: SupabaseClient<Database>,
+    userId: string,
+    role: Role
+  ): Promise<Set<string> | null> => {
+    if (role === "owner" || role === "admin") return null;
+    const { data } = await supabase
+      .from("project_members")
+      .select("project_id")
+      .eq("user_id", userId);
+    return new Set((data ?? []).map((r) => r.project_id));
+  }
+);
 
 // Org-wide items (e.g. message board events) have no project and are
 // visible to everyone.
@@ -50,32 +54,36 @@ export async function projectAccessError(
     : "You don't have access to this project.";
 }
 
-export async function getProjectBySlug(
-  supabase: SupabaseClient<Database>,
-  organizationId: string,
-  slug: string
-): Promise<Project> {
-  const { data: project } = await supabase
-    .from("projects")
-    .select("*")
-    .eq("organization_id", organizationId)
-    .eq("slug", slug)
-    .maybeSingle();
+// cache(): the project layout AND its child page both resolve the project;
+// per-request memoization halves those round trips.
+export const getProjectBySlug = cache(
+  async (
+    supabase: SupabaseClient<Database>,
+    organizationId: string,
+    slug: string
+  ): Promise<Project> => {
+    const { data: project } = await supabase
+      .from("projects")
+      .select("*")
+      .eq("organization_id", organizationId)
+      .eq("slug", slug)
+      .maybeSingle();
 
-  if (!project) {
-    notFound();
+    if (!project) {
+      notFound();
+    }
+
+    // Every /projects/[slug]/* route resolves its project here, so this one
+    // check gates direct links to boards, tasks, settings, and activity.
+    const { userId, role } = await requireCurrentUser();
+    const ids = await accessibleProjectIds(supabase, userId, role);
+    if (!canAccessProject(ids, project.id)) {
+      notFound();
+    }
+
+    return project;
   }
-
-  // Every /projects/[slug]/* route resolves its project here, so this one
-  // check gates direct links to boards, tasks, settings, and activity.
-  const { userId, role } = await requireCurrentUser();
-  const ids = await accessibleProjectIds(supabase, userId, role);
-  if (!canAccessProject(ids, project.id)) {
-    notFound();
-  }
-
-  return project;
-}
+);
 
 export interface ProjectMemberWithProfile extends ProjectMember {
   profiles: Profile;
