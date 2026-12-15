@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -16,51 +16,57 @@ import { Bell, AtSign, Zap } from "lucide-react";
 import { timeAgo } from "@/lib/format";
 import { displayName } from "@/lib/display-name";
 import { notificationHref, type NotificationWithRelations } from "@/lib/notifications";
-import { markAllNotificationsRead, markNotificationRead } from "@/app/(app)/notifications/actions";
+import { useNotifications } from "@/components/notifications-provider";
 import { cn } from "@/lib/utils";
 
 function NotificationsDropdown({
-  notifications,
-  unreadCount,
   title,
   emptyText,
   scope,
   triggerIcon,
   triggerClassName,
 }: {
-  notifications: NotificationWithRelations[];
-  unreadCount: number;
   title: string;
   emptyText: string;
   scope: "mentions" | "boosts";
   triggerIcon: React.ReactNode;
   triggerClassName?: string;
 }) {
-  const [, startTransition] = useTransition();
   const [open, setOpen] = useState(false);
   const router = useRouter();
+  const { notifications, unreadCount, unreadBoostCount, markRead, markAllRead, refresh } =
+    useNotifications();
+
+  const items = notifications.filter((n) =>
+    scope === "boosts" ? n.entity_type === "boost" : n.entity_type !== "boost"
+  );
+  const count = scope === "boosts" ? unreadBoostCount : unreadCount;
 
   function handleOpenNotification(notification: NotificationWithRelations) {
     if (!notification.read) {
-      startTransition(() => {
-        markNotificationRead(notification.id);
-      });
+      markRead(notification.id);
     }
     setOpen(false);
     router.push(notificationHref(notification));
   }
 
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) refresh();
+      }}
+    >
       <DropdownMenuTrigger
         render={
           <Button variant="ghost" size="icon" className={cn("relative h-9 w-9", triggerClassName)} />
         }
       >
         {triggerIcon}
-        {unreadCount > 0 && (
+        {count > 0 && (
           <Badge className="absolute -right-1 -top-1 h-4 min-w-4 justify-center rounded-full px-1 text-[10px]">
-            {unreadCount > 9 ? "9+" : unreadCount}
+            {count > 9 ? "9+" : count}
           </Badge>
         )}
       </DropdownMenuTrigger>
@@ -75,15 +81,13 @@ function NotificationsDropdown({
             >
               Your activity
             </Link>
-            {unreadCount > 0 && (
+            {count > 0 && (
               <button
                 type="button"
                 className="text-xs text-muted-foreground hover:underline"
                 onClick={(e) => {
                   e.preventDefault();
-                  startTransition(() => {
-                    markAllNotificationsRead(scope);
-                  });
+                  markAllRead(scope);
                 }}
               >
                 Mark all read
@@ -92,11 +96,11 @@ function NotificationsDropdown({
           </span>
         </div>
         <ScrollArea className="max-h-96">
-          {notifications.length === 0 ? (
+          {items.length === 0 ? (
             <p className="px-3 py-8 text-center text-sm text-muted-foreground">{emptyText}</p>
           ) : (
             <div className="flex flex-col">
-              {notifications.map((notification) => (
+              {items.map((notification) => (
                 <Link
                   key={notification.id}
                   href={notificationHref(notification)}
@@ -149,17 +153,9 @@ function NotificationsDropdown({
   );
 }
 
-export function NotificationsBell({
-  notifications,
-  unreadCount,
-}: {
-  notifications: NotificationWithRelations[];
-  unreadCount: number;
-}) {
+export function NotificationsBell() {
   return (
     <NotificationsDropdown
-      notifications={notifications}
-      unreadCount={unreadCount}
       title="Mentions"
       emptyText="No mentions yet."
       scope="mentions"
@@ -168,19 +164,9 @@ export function NotificationsBell({
   );
 }
 
-// Only rendered when the user has boost notifications — a quiet spot of
-// delight rather than a permanent fixture (see AppShell).
-export function BoostsBell({
-  notifications,
-  unreadCount,
-}: {
-  notifications: NotificationWithRelations[];
-  unreadCount: number;
-}) {
+export function BoostsBell() {
   return (
     <NotificationsDropdown
-      notifications={notifications}
-      unreadCount={unreadCount}
       title="Boosts"
       emptyText="No boosts yet."
       scope="boosts"

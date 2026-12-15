@@ -1,3 +1,4 @@
+import { MarkNotificationsRead } from "@/components/mark-notifications-read";
 import { notFound } from "next/navigation";
 import { requireCurrentUser } from "@/lib/current-user";
 import { createClient } from "@/lib/supabase/server";
@@ -107,6 +108,7 @@ export default async function TaskDetailPage({
 
   return (
     <div className="grid max-w-5xl grid-cols-1 gap-4 lg:grid-cols-[1fr_260px]">
+      <MarkNotificationsRead taskId={taskId} />
       <div className="flex flex-col gap-4">
         <Card className="p-4">
           <div className="flex flex-col gap-1.5">

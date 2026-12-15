@@ -1,3 +1,4 @@
+import { MarkNotificationsRead } from "@/components/mark-notifications-read";
 import Link from "next/link";
 import { requireCurrentUser } from "@/lib/current-user";
 import { createClient } from "@/lib/supabase/server";
@@ -56,6 +57,7 @@ export default async function MessageBoardPage({
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+      <MarkNotificationsRead postIdFromHash />
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Message Board</h1>
         <p className="mt-1 text-sm text-muted-foreground">

@@ -1,6 +1,6 @@
 "use client";
 
-import { createElement, useOptimistic, useTransition } from "react";
+import { createElement, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Card } from "@/components/ui/card";
@@ -16,25 +16,32 @@ import type { ActivityEventFull } from "@/lib/activity-grouping";
 // pinned above the timeline. Clicking the dot marks an entry seen and it
 // drops into the regular timeline below on the next render.
 export function NewForYou({ events }: { events: ActivityEventFull[] }) {
-  const [visible, removeOptimistic] = useOptimistic(
-    events,
-    (current, seenId: string) => current.filter((e) => e.id !== seenId)
-  );
+  // Once dismissed here, an entry stays dismissed for this visit no matter
+  // what the server sends back. The old useOptimistic approach reset to the
+  // server's snapshot after every action, so rapid dismissals raced with
+  // revalidation and items popped back up.
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const [, startTransition] = useTransition();
   const router = useRouter();
+
+  const visible = events.filter((e) => !dismissed.has(e.id));
 
   if (visible.length === 0) return null;
 
   function dismiss(eventId: string) {
+    setDismissed((prev) => new Set(prev).add(eventId));
     startTransition(async () => {
-      removeOptimistic(eventId);
       await markActivitySeen(eventId);
     });
   }
 
   function dismissAll() {
+    setDismissed((prev) => {
+      const next = new Set(prev);
+      for (const event of events) next.add(event.id);
+      return next;
+    });
     startTransition(async () => {
-      for (const event of visible) removeOptimistic(event.id);
       await markAllActivitySeen();
     });
   }

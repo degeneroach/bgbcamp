@@ -7,6 +7,7 @@ import { ToolsNavMenu } from "@/components/tools-nav-menu";
 import { UserMenu } from "@/components/user-menu";
 import { GlobalSearch } from "@/components/global-search";
 import { NotificationsBell, BoostsBell } from "@/components/notifications-bell";
+import { NotificationsProvider } from "@/components/notifications-provider";
 import { DailyGreeting } from "@/components/daily-greeting";
 import { ImageLightboxProvider } from "@/components/image-lightbox";
 import type { Profile, Organization } from "@/types/database";
@@ -41,10 +42,13 @@ export function AppShell({
   showRevenue?: boolean;
   children: React.ReactNode;
 }) {
-  const boostNotifications = notifications.filter((n) => n.entity_type === "boost");
-  const mentionNotifications = notifications.filter((n) => n.entity_type !== "boost");
-
   return (
+    <NotificationsProvider
+      userId={profile.id}
+      initialNotifications={notifications}
+      initialUnreadCount={unreadCount}
+      initialUnreadBoostCount={unreadBoostCount}
+    >
     <div className="flex min-h-screen flex-col">
       {/* Soft sage tint (pulled from the brand green) sets the header apart
           from the page background. */}
@@ -81,8 +85,8 @@ export function AppShell({
             <div className="hidden min-w-0 shrink sm:block">
               <GlobalSearch />
             </div>
-            <BoostsBell notifications={boostNotifications} unreadCount={unreadBoostCount} />
-            <NotificationsBell notifications={mentionNotifications} unreadCount={unreadCount} />
+            <BoostsBell />
+            <NotificationsBell />
             <UserMenu
               name={profile.full_name}
               email={profile.email}
@@ -139,5 +143,6 @@ export function AppShell({
 
       <MobileTabBar showDext={showDext} showRevenue={showRevenue} />
     </div>
+    </NotificationsProvider>
   );
 }

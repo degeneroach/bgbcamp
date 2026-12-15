@@ -1,3 +1,4 @@
+import { MarkNotificationsRead } from "@/components/mark-notifications-read";
 import { requireCurrentUser } from "@/lib/current-user";
 import { createClient } from "@/lib/supabase/server";
 import { accessibleProjectIds, canAccessProject, getOrganizationMembers } from "@/lib/projects";
@@ -92,6 +93,7 @@ export default async function CalendarPage({
 
   return (
     <div className="flex flex-col gap-5">
+      <MarkNotificationsRead calendar />
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Calendar</h1>
         <p className="mt-1 text-sm text-muted-foreground">

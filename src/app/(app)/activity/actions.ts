@@ -14,8 +14,9 @@ export async function markActivitySeen(eventId: string) {
       { user_id: userId, event_id: eventId },
       { onConflict: "user_id,event_id", ignoreDuplicates: true }
     );
-
-  revalidatePath("/activity");
+  // No revalidatePath here on purpose: the card hides dismissed entries
+  // locally, and per-click revalidation raced with later dismissals,
+  // resurfacing items the user had already marked seen.
 }
 
 // Marks EVERY teammate event as seen, not just the ones on screen — the
