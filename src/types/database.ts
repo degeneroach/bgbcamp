@@ -141,6 +141,12 @@ export type AmazonProduct = {
   image_url: string | null;
   /** Landed cost per unit in USD; null falls back to the margins calculator. */
   landed_cost: number | null;
+  /** Listing price in USD (from the live listing; refreshed opportunistically). */
+  price?: number | null;
+  /** Units available at FBA, from the inventory sync. */
+  fba_stock?: number | null;
+  /** Best Sellers Rank entries: [{ title, rank }], most specific first. */
+  bsr?: { title: string; rank: number }[] | null;
   updated_at: string;
 };
 

@@ -44,7 +44,7 @@ export function LandedCostInput({
 
   return (
     <div className="relative w-20 shrink-0">
-      <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+      <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-xs text-[#9a9a9a]">
         $
       </span>
       <input
@@ -61,7 +61,7 @@ export function LandedCostInput({
           if (e.key === "Enter") (e.target as HTMLInputElement).blur();
           if (e.key === "Escape") setDraft(initial);
         }}
-        className="h-7 w-full rounded-md border bg-background pl-4 pr-1.5 text-right text-xs tabular-nums outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-50"
+        className="h-7 w-full rounded-md border border-[#e3e3e3] bg-white pl-4 pr-1.5 text-right text-xs tabular-nums text-[#262626] outline-none focus:ring-2 focus:ring-[#D49700]/30 disabled:opacity-50"
         aria-label={`Landed cost for ${sku}`}
       />
     </div>

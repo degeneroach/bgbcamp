@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { Poppins } from "next/font/google";
 import { requireCurrentUser } from "@/lib/current-user";
 import { createClient } from "@/lib/supabase/server";
 import {
@@ -15,6 +16,10 @@ import { vancouverDay } from "@/lib/revenue";
 import { FALLBACK_RATES, convertCurrency, type FxRates } from "@/lib/currency";
 import { RevenueRefresh } from "@/components/revenue-refresh";
 import { LandedCostInput } from "@/components/landed-cost-input";
+import {
+  ContributionMoreInfo,
+  type MoreInfoNumbers,
+} from "@/components/contribution-more-info";
 import { Card } from "@/components/ui/card";
 import { timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -27,6 +32,17 @@ export const metadata = {
 // First sync pages through ~2 months of Amazon financial events.
 export const maxDuration = 60;
 
+// Titan Tools runs on Poppins — load it just for this page.
+const poppins = Poppins({ subsets: ["latin"], weight: ["400", "500", "600", "700"] });
+
+// Titan's period-card accent colors, sampled from app.titantools.com.
+const ACCENTS: Record<PeriodKey, string> = {
+  today: "#D49700",
+  yesterday: "#5D94C6",
+  month: "#B4C780",
+  "last-month": "#319889",
+};
+
 function money(v: number): string {
   const sign = v < 0 ? "−" : "";
   return `${sign}$${Math.abs(v).toFixed(2)}`;
@@ -34,7 +50,7 @@ function money(v: number): string {
 
 function pct(part: number, whole: number): string {
   if (whole <= 0) return "—";
-  return `${((part / whole) * 100).toFixed(1)}%`;
+  return `${((part / whole) * 100).toFixed(2)}%`;
 }
 
 function num(value: string | undefined): number {
@@ -205,8 +221,17 @@ function compareDates(key: PeriodKey): { from: string; to: string } | null {
   return monthRange(2);
 }
 
+// Days covered by a period so far — for the units/day figure.
+function daysCovered(key: PeriodKey): number {
+  if (key === "today" || key === "yesterday") return 1;
+  if (key === "month") return Number(vancouverDay(0).date.slice(8)) || 1;
+  const { from } = periodDates("last-month");
+  const [y, m] = from.split("-").map(Number);
+  return new Date(y, m, 0).getDate();
+}
+
 function rangeLabel(from: string, to: string): string {
-  const [y, m, d] = from.split("-");
+  const [y, , d] = from.split("-");
   const month = new Date(`${from}T12:00:00`).toLocaleString("en-US", { month: "short" });
   if (from === to) return `${y} ${month} ${d}`;
   return `${y} ${month} ${from.slice(8)}–${to.slice(8)}`;
@@ -254,7 +279,7 @@ export default async function ContributionPage({
   // page wins; the margins calculator's landed cost is the fallback.
   const marginsCogs = cogsMap((savedCalcs ?? []) as MarginCalc[], rates);
   const products = new Map<string, AmazonProduct>(
-    ((productRows ?? []) as AmazonProduct[]).map((p) => [p.sku.toUpperCase(), p])
+    ((productRows ?? []) as AmazonProduct[]).map((pr) => [pr.sku.toUpperCase(), pr])
   );
   const unitCogs = new Map(marginsCogs);
   for (const [sku, product] of products) {
@@ -325,14 +350,36 @@ export default async function ContributionPage({
         ? computeCm(rangeAggregate(compare.from, compare.to), unitCogs, feeRates).sales
         : 0;
     const delta = compareSales > 0 ? ((cm.sales - compareSales) / compareSales) * 100 : null;
-    return { ...period, ...dates, agg, cm, delta };
+    return { ...period, ...dates, agg, cm, delta, days: daysCovered(period.key) };
   });
   const current = periods.find((x) => x.key === selected)!;
   const configured = financesConfigured() || rows.length > 0;
   const lastSync = rows[0]?.updated_at;
 
+  // Per-product rows for the selected period. Where per-SKU ordered data
+  // hasn't backfilled yet, the settlement numbers stand in for sales.
+  const skuRows = [
+    ...new Set([...current.agg.orderedBySku.keys(), ...current.agg.financeBySku.keys()]),
+  ]
+    .map((sku) => {
+      const orderedRaw = current.agg.orderedBySku.get(sku);
+      const finance = current.agg.financeBySku.get(sku) ?? emptyBucket();
+      const ordered =
+        orderedRaw ?? { sales: finance.gross, units: finance.units, orders: finance.orders };
+      const skuAgg: RangeAgg = {
+        ordered,
+        orderedBySku: new Map([[sku, ordered]]),
+        finance,
+        financeBySku: new Map([[sku, finance]]),
+      };
+      // Settlement data doesn't carry per-SKU order counts; don't show a fake 0.
+      const ordersKnown = orderedRaw !== undefined || ordered.orders > 0;
+      return { sku, ordersKnown, cm: computeCm(skuAgg, unitCogs, feeRates) };
+    })
+    .sort((a, b) => b.cm.sales - a.cm.sales);
+
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+    <div className={cn(poppins.className, "mx-auto flex w-full max-w-6xl flex-col gap-5")}>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Contribution · NONNA</h1>
@@ -361,288 +408,332 @@ export default async function ContributionPage({
         </Card>
       ) : (
         <>
-          {/* Titan-style period cards: full stat block in each. */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {/* Titan-style period cards. */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {periods.map((period) => {
               const cm = period.cm;
               const active = period.key === selected;
+              const accent = ACCENTS[period.key];
+              const moreNumbers: MoreInfoNumbers = {
+                sales: cm.sales,
+                promosAndRefunds: cm.promos + cm.refunds,
+                netRevenue: cm.netRevenue,
+                cogs: cm.cogs,
+                cogsKnown: cm.cogsKnown,
+                cm1: cm.cm1,
+                fbaFees: cm.fbaFees,
+                referralFees: cm.referralFees,
+                otherFees: cm.otherFees,
+                amazonFees: cm.amazonFees,
+                cm2: cm.cm2,
+                adSpend: cm.adSpend,
+                cm3: cm.cm3,
+                units: cm.units,
+                orders: cm.orders,
+                refundUnits: cm.refundUnits,
+                unitsPerDay: cm.units / period.days,
+                estimatedUnits: cm.estimatedUnits,
+              };
               return (
-                <Link
+                <div
                   key={period.key}
-                  href={`/tools/contribution?p=${period.key}`}
                   className={cn(
-                    "flex flex-col gap-2 rounded-xl border bg-card p-3.5 transition-colors",
-                    active ? "border-primary ring-1 ring-primary" : "hover:bg-muted/40"
+                    "relative flex flex-col overflow-visible rounded-[10px] bg-white shadow-[0_2px_10px_rgba(0,0,0,0.25)]",
+                    active && "border-b-4"
                   )}
+                  style={active ? { borderBottomColor: accent } : undefined}
                 >
-                  <div className="flex flex-col">
-                    <span className="text-sm font-semibold">{period.label}</span>
-                    <span className="text-[11px] text-muted-foreground">
-                      {rangeLabel(period.from, period.to)}
-                    </span>
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      Sales
-                      {period.delta !== null && (
-                        <span
-                          className={cn(
-                            "rounded-full px-1.5 py-px text-[10px] font-semibold",
-                            period.delta >= 0
-                              ? "bg-success-soft text-success"
-                              : "bg-destructive/10 text-destructive"
-                          )}
-                        >
-                          {period.delta >= 0 ? "+" : ""}
-                          {period.delta.toFixed(1)}%
-                        </span>
+                  <Link
+                    href={`/tools/contribution?p=${period.key}`}
+                    className="flex flex-1 flex-col"
+                  >
+                    {/* Header band: filled with the accent when selected,
+                        thin accent top bar otherwise — exactly Titan. */}
+                    <div
+                      className={cn(
+                        "rounded-t-[10px] px-4 pb-2 pt-2.5",
+                        active ? "text-white" : "border-t-4 text-black"
                       )}
-                    </span>
-                    <span className="text-xl font-semibold tabular-nums tracking-tight">
-                      {money(cm.sales)}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px]">
-                    <div className="flex flex-col">
-                      <span className="text-muted-foreground">Orders / Units / Refunds</span>
-                      <span className="font-medium tabular-nums">
-                        {cm.orders}/{cm.units}/{cm.refundUnits}
-                      </span>
-                    </div>
-                    <div className="flex flex-col">
-                      <span className="text-muted-foreground">Net revenue</span>
-                      <span className="font-medium tabular-nums">{money(cm.netRevenue)}</span>
-                    </div>
-                    <div className="flex flex-col">
-                      <span className="text-muted-foreground">Ad cost · TACoS</span>
-                      <span className="font-medium tabular-nums">$0.00 · 0%</span>
-                    </div>
-                    <div className="flex flex-col">
-                      <span className="text-muted-foreground">CM3 · CM3 %</span>
-                      <span
+                      style={active ? { backgroundColor: accent } : { borderTopColor: accent }}
+                    >
+                      <div className="text-[17px] font-medium leading-tight">
+                        {period.label}
+                      </div>
+                      <div
                         className={cn(
-                          "font-semibold tabular-nums",
-                          cm.cm3 < 0 ? "text-destructive" : "text-success"
+                          "text-xs",
+                          active ? "text-white/90" : "text-[#6d6d6d]"
                         )}
                       >
-                        {money(cm.cm3)} · {pct(cm.cm3, cm.netRevenue)}
-                      </span>
+                        {rangeLabel(period.from, period.to)}
+                      </div>
                     </div>
-                  </div>
-                </Link>
+
+                    <div className="flex flex-1 flex-col px-4 pb-2 pt-2 text-[#363636]">
+                      <div className="flex items-center gap-2 text-[13px]">
+                        Sales
+                        {period.delta !== null && (
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-px text-xs font-medium tabular-nums",
+                              period.delta >= 0
+                                ? "bg-[#05BE39]/20 text-[#05BE39]"
+                                : "bg-[#CF2929]/20 text-[#CF2929]"
+                            )}
+                          >
+                            {period.delta >= 0 ? "+" : ""}
+                            {period.delta.toFixed(2)}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[22px] font-semibold tabular-nums leading-tight text-black">
+                        {money(cm.sales)}
+                      </div>
+
+                      <div className="mt-2 grid grid-cols-[1.5fr_1fr] gap-x-2 gap-y-0 border-t border-[#f0f0f0] pt-2">
+                        <CardStat
+                          label="Orders/Units/Refunds"
+                          value={`${cm.orders}/${cm.units}/${cm.refundUnits}`}
+                        />
+                        <CardStat label="Units / Day" value={(cm.units / period.days).toFixed(1)} />
+                      </div>
+                      <div className="mt-1.5 grid grid-cols-[1.5fr_1fr] gap-x-2 gap-y-0 border-t border-[#f0f0f0] pt-2">
+                        <CardStat label="Advertising Cost" value="$0.00" muted />
+                        <CardStat label="TACoS % (Net)" value="—" muted />
+                      </div>
+                      <div className="mt-1.5 grid grid-cols-[1.5fr_1fr] gap-x-2 gap-y-0 border-t border-[#f0f0f0] pt-2">
+                        <CardStat label="CM3" value={money(cm.cm3)} negative={cm.cm3 < 0} />
+                        <CardStat
+                          label="CM3 %"
+                          value={pct(cm.cm3, cm.netRevenue)}
+                          negative={cm.cm3 < 0}
+                        />
+                      </div>
+                    </div>
+                  </Link>
+                  <ContributionMoreInfo n={moreNumbers} />
+                </div>
               );
             })}
           </div>
 
-          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[2fr_3fr]">
-            {/* Waterfall for the selected period */}
-            <Card className="gap-2.5 p-4">
-              <h2 className="text-sm font-medium">{current.label} — breakdown</h2>
-              <WaterfallRow label="Gross revenue (ordered)" value={current.cm.sales} />
-              <WaterfallRow label="Promos" value={current.cm.promos} />
-              <WaterfallRow
-                label={`Refunds (${current.cm.refundUnits})`}
-                value={current.cm.refunds}
-              />
-              <TotalRow label="Net revenue" value={current.cm.netRevenue} base={current.cm.netRevenue} />
-              <WaterfallRow
-                label={`Cost of goods${current.cm.cogsKnown ? "" : " (some SKUs missing)"}`}
-                value={-current.cm.cogs}
-              />
-              <TotalRow label="CM1" value={current.cm.cm1} base={current.cm.netRevenue} />
-              <WaterfallRow
-                label={`Referral fees${current.cm.estimatedUnits > 0 ? " (incl. est.)" : ""}`}
-                value={current.cm.referralFees}
-              />
-              <WaterfallRow
-                label={`FBA fees${current.cm.estimatedUnits > 0 ? " (incl. est.)" : ""}`}
-                value={current.cm.fbaFees}
-              />
-              <WaterfallRow label="Other Amazon fees" value={current.cm.otherFees} />
-              <TotalRow label="CM2" value={current.cm.cm2} base={current.cm.netRevenue} />
-              <WaterfallRow label="Advertising (not connected)" value={0} muted />
-              <TotalRow label="CM3" value={current.cm.cm3} base={current.cm.netRevenue} strong />
-              {!current.cm.cogsKnown && (
-                <p className="text-[11px] text-warning">
-                  Some sold SKUs have no saved margin product — add them (with cost of goods)
-                  in Amazon Margins so CM1 is complete.
-                </p>
-              )}
-              {current.cm.estimatedUnits > 0 && (
-                <p className="text-[11px] text-muted-foreground">
-                  Fees include estimates for {current.cm.estimatedUnits} units Amazon
-                  hasn&apos;t posted yet, using your trailing per-unit averages (
-                  {money(feeRates.referralPerUnit)} referral, {money(feeRates.fbaPerUnit)} FBA
-                  per unit). They true up automatically as Amazon posts the real charges.
-                </p>
-              )}
-              <p className="text-[11px] text-muted-foreground/70">
-                Sales count orders when placed (like Titan). Promos, refunds, and fees come
-                from Amazon&apos;s posted financial events. Ads land in CM3 once the Ads API
-                is connected.
-              </p>
-            </Card>
+          {/* Titan-style products table for the selected period. */}
+          <div className="overflow-visible rounded-[10px] bg-white text-[#262626] shadow-[0_2px_10px_rgba(0,0,0,0.25)]">
+            <div className="flex items-end justify-between gap-3 px-4 pt-3.5">
+              <div className="flex items-end gap-5">
+                <span className="pb-2.5 text-[15px] font-semibold">
+                  {rangeLabel(current.from, current.to)}
+                </span>
+                <span className="border-b-2 border-[#D49700] pb-2 text-sm font-medium text-black">
+                  Products
+                </span>
+              </div>
+              <span className="pb-2.5 text-xs text-[#6d6d6d]">
+                {skuRows.length} product{skuRows.length === 1 ? "" : "s"}
+              </span>
+            </div>
+            <div className="border-t border-[#ececec]" />
 
-            {/* Per-product table for the selected period */}
-            <Card className="gap-3 p-4">
-              <h2 className="text-sm font-medium">{current.label} — by product</h2>
-              {current.agg.orderedBySku.size === 0 && current.agg.financeBySku.size === 0 ? (
-                <p className="py-8 text-center text-sm text-muted-foreground">
-                  No sales in this period.
-                </p>
-              ) : (
-                <div className="flex flex-col divide-y rounded-lg border text-sm">
-                  <div className="flex items-center gap-2 px-3 py-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                    <span className="min-w-0 flex-1">Product</span>
-                    <span className="w-10 shrink-0 text-right">Units</span>
-                    <span className="w-16 shrink-0 text-right">Sales</span>
-                    <span className="w-20 shrink-0 text-right">Landed $/u</span>
-                    <span className="w-16 shrink-0 text-right">Fees</span>
-                    <span className="w-16 shrink-0 text-right">CM2</span>
-                    <span className="w-12 shrink-0 text-right">CM2 %</span>
-                  </div>
-                  {[...new Set([
-                    ...current.agg.orderedBySku.keys(),
-                    ...current.agg.financeBySku.keys(),
-                  ])]
-                    .map((sku) => {
-                      const ordered = current.agg.orderedBySku.get(sku) ?? emptyOrdered();
-                      const finance = current.agg.financeBySku.get(sku) ?? emptyBucket();
-                      const skuAgg: RangeAgg = {
-                        ordered,
-                        orderedBySku: new Map([[sku, ordered]]),
-                        finance,
-                        financeBySku: new Map([[sku, finance]]),
-                      };
-                      return { sku, cm: computeCm(skuAgg, unitCogs, feeRates) };
-                    })
-                    .sort((a, b) => b.cm.sales - a.cm.sales)
-                    .map(({ sku, cm }) => {
+            {skuRows.length === 0 ? (
+              <p className="py-10 text-center text-sm text-[#6d6d6d]">
+                No sales in this period.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[920px] border-collapse text-left">
+                  <thead>
+                    <tr className="bg-[#fafafa] text-[11px] font-semibold text-[#363636]">
+                      <th className="px-4 py-2.5 font-semibold">Products</th>
+                      <th className="px-3 py-2.5 font-semibold">Best Sellers Rank</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Sales</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Order Items</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Units</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">% Refunds</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Landed $/U</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">CM3</th>
+                      <th className="px-3 py-2.5 pr-4 text-right font-semibold">CM3 %</th>
+                    </tr>
+                  </thead>
+                  <tbody className="text-xs">
+                    {skuRows.map(({ sku, ordersKnown, cm }) => {
                       const product = products.get(sku);
                       const marginName = ((savedCalcs ?? []) as MarginCalc[]).find(
                         (c) => c.sku.trim().toUpperCase() === sku
                       )?.name;
+                      const bsr = product?.bsr ?? null;
                       return (
-                        <div key={sku} className="flex items-center gap-2.5 px-3 py-2">
-                          {product?.image_url ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={product.image_url}
-                              alt=""
-                              className="h-10 w-10 shrink-0 rounded-md border bg-white object-contain"
-                            />
-                          ) : (
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border bg-muted text-xs font-semibold text-muted-foreground">
-                              {sku.slice(0, 2)}
+                        <tr key={sku} className="border-t border-[#f0f0f0] align-middle">
+                          <td className="max-w-[300px] px-4 py-2.5">
+                            <div className="flex items-center gap-3">
+                              {product?.image_url ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={product.image_url}
+                                  alt=""
+                                  className="h-12 w-12 shrink-0 rounded-md border border-[#ececec] bg-white object-contain p-0.5"
+                                />
+                              ) : (
+                                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-[#ececec] bg-[#fafafa] text-xs font-semibold text-[#9a9a9a]">
+                                  {sku.slice(0, 2)}
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <div className="line-clamp-2 text-xs font-medium leading-snug text-[#262626]">
+                                  {product?.title ?? marginName ?? sku}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px]">
+                                  {product?.asin ? (
+                                    <a
+                                      href={`https://www.amazon.com/dp/${product.asin}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="font-medium text-[#D49700] hover:underline"
+                                    >
+                                      {product.asin} ↗
+                                    </a>
+                                  ) : (
+                                    <span className="text-[#9a9a9a]">{sku}</span>
+                                  )}
+                                  {product?.price != null && (
+                                    <span className="text-[#6d6d6d]">
+                                      ${Number(product.price).toFixed(2)}
+                                    </span>
+                                  )}
+                                  {product?.fba_stock != null && (
+                                    <span className="text-[#6d6d6d]">
+                                      FBA Stock: {product.fba_stock}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-[#9a9a9a]">
+                                  {sku}
+                                  {!unitCogs.has(sku) && " · set a landed cost →"}
+                                </div>
+                              </div>
                             </div>
-                          )}
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-[13px] font-medium leading-tight">
-                              {product?.title ?? marginName ?? sku}
-                            </span>
-                            <span className="text-[11px] text-muted-foreground">
-                              {sku}
-                              {!unitCogs.has(sku) && " · set a landed cost →"}
-                            </span>
-                          </span>
-                          <span className="w-10 shrink-0 text-right tabular-nums">{cm.units}</span>
-                          <span className="w-16 shrink-0 text-right tabular-nums">
+                          </td>
+                          <td className="px-3 py-2.5 text-[11px] leading-snug text-[#363636]">
+                            {bsr && bsr.length > 0
+                              ? bsr.slice(0, 2).map((b) => (
+                                  <div key={b.title}>
+                                    #{b.rank.toLocaleString()} {b.title}
+                                  </div>
+                                ))
+                              : "—"}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">
                             {money(cm.sales)}
-                          </span>
-                          {product ? (
-                            <LandedCostInput
-                              key={`${sku}:${product.landed_cost ?? ""}`}
-                              sku={sku}
-                              value={
-                                product.landed_cost !== null
-                                  ? Number(product.landed_cost)
-                                  : null
-                              }
-                              fallback={marginsCogs.get(sku) ?? null}
-                            />
-                          ) : (
-                            <span className="w-20 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-                              {marginsCogs.has(sku) ? money(marginsCogs.get(sku)!) : "—"}
-                            </span>
-                          )}
-                          <span className="w-16 shrink-0 text-right tabular-nums text-muted-foreground">
-                            {money(cm.amazonFees)}
-                          </span>
-                          <span
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">
+                            {ordersKnown ? cm.orders : "—"}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">{cm.units}</td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">
+                            {cm.units > 0
+                              ? `${((cm.refundUnits / cm.units) * 100).toFixed(0)}%`
+                              : "0%"}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex justify-end">
+                              {product ? (
+                                <LandedCostInput
+                                  key={`${sku}:${product.landed_cost ?? ""}`}
+                                  sku={sku}
+                                  value={
+                                    product.landed_cost !== null
+                                      ? Number(product.landed_cost)
+                                      : null
+                                  }
+                                  fallback={marginsCogs.get(sku) ?? null}
+                                />
+                              ) : (
+                                <span className="text-right text-[11px] tabular-nums text-[#9a9a9a]">
+                                  {marginsCogs.has(sku) ? money(marginsCogs.get(sku)!) : "—"}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td
                             className={cn(
-                              "w-16 shrink-0 text-right font-semibold tabular-nums",
-                              cm.cm2 < 0 && "text-destructive"
+                              "px-3 py-2.5 text-right font-semibold tabular-nums",
+                              cm.cm3 < 0 ? "text-[#CF2929]" : "text-[#262626]"
                             )}
                           >
-                            {money(cm.cm2)}
-                          </span>
-                          <span className="w-12 shrink-0 text-right tabular-nums text-muted-foreground">
-                            {pct(cm.cm2, cm.netRevenue)}
-                          </span>
-                        </div>
+                            {money(cm.cm3)}
+                          </td>
+                          <td
+                            className={cn(
+                              "px-3 py-2.5 pr-4 text-right tabular-nums",
+                              cm.cm3 < 0 ? "text-[#CF2929]" : "text-[#363636]"
+                            )}
+                          >
+                            {pct(cm.cm3, cm.netRevenue)}
+                          </td>
+                        </tr>
                       );
                     })}
-                </div>
-              )}
-              <p className="text-[11px] text-muted-foreground/70">
-                Type a landed cost per unit (USD) right in the table — it saves to the
-                product and drives CM1 everywhere. Leave it blank to fall back to the
-                matching SKU in the Amazon Margins calculator (cost of goods + inbound).
-                Images and names come from your Amazon listings.
-              </p>
-            </Card>
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#ececec] px-4 py-2.5 text-[11px] text-[#9a9a9a]">
+              <span>
+                Showing 1 to {skuRows.length} of {skuRows.length} entries
+              </span>
+              <span>
+                Landed cost is editable right in the table · images, prices and ranks come
+                from your Amazon listings.
+              </span>
+            </div>
           </div>
+
+          {!current.cm.cogsKnown && (
+            <p className="text-xs text-warning">
+              Some sold SKUs have no landed cost yet — type one into the table (or add the
+              SKU in Amazon Margins) so CM1 is complete.
+            </p>
+          )}
+          <p className="text-[11px] text-muted-foreground/70">
+            Sales count orders when placed (like Titan). Promos, refunds, and fees come from
+            Amazon&apos;s posted financial events; fees on unposted units are estimated from
+            trailing averages and true up automatically. Advertising cost and TACoS fill in
+            once the Amazon Ads API is connected.
+          </p>
         </>
       )}
     </div>
   );
 }
 
-function WaterfallRow({
+function CardStat({
   label,
   value,
   muted = false,
+  negative = false,
 }: {
   label: string;
-  value: number;
+  value: string;
   muted?: boolean;
+  negative?: boolean;
 }) {
   return (
-    <div className="flex items-baseline justify-between text-sm">
-      <span className={cn("text-muted-foreground", muted && "text-muted-foreground/50")}>
+    <div className="flex min-w-0 flex-col pb-0.5">
+      <span
+        className={cn(
+          "whitespace-nowrap text-[10px] leading-tight",
+          muted ? "text-[#b5b5b5]" : "text-[#6d6d6d]"
+        )}
+      >
         {label}
       </span>
-      <span className={cn("tabular-nums", muted && "text-muted-foreground/50")}>
-        {money(value)}
-      </span>
-    </div>
-  );
-}
-
-function TotalRow({
-  label,
-  value,
-  base,
-  strong = false,
-}: {
-  label: string;
-  value: number;
-  base: number;
-  strong?: boolean;
-}) {
-  return (
-    <div
-      className={cn(
-        "flex items-baseline justify-between border-t pt-1.5 text-sm font-semibold",
-        strong && "text-base"
-      )}
-    >
-      <span>{label}</span>
-      <span className={cn("tabular-nums", value < 0 && "text-destructive")}>
-        {money(value)}
-        <span className="ml-1.5 text-xs font-medium text-muted-foreground">
-          {pct(value, base)}
-        </span>
+      <span
+        className={cn(
+          "text-[13px] font-medium tabular-nums leading-snug",
+          muted ? "text-[#b5b5b5]" : negative ? "text-[#CF2929]" : "text-[#262626]"
+        )}
+      >
+        {value}
       </span>
     </div>
   );

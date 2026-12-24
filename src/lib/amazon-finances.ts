@@ -276,8 +276,21 @@ export async function syncAmazonProducts(organizationId: string): Promise<void> 
   );
   if (!res.ok) throw new Error(`Amazon inventory ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const json = await res.json();
-  const summaries: { sellerSku?: string; asin?: string; productName?: string }[] =
-    json?.payload?.inventorySummaries ?? [];
+  const summaries: {
+    sellerSku?: string;
+    asin?: string;
+    productName?: string;
+    totalQuantity?: number;
+  }[] = json?.payload?.inventorySummaries ?? [];
+
+  // Never blank out a value we already have (catalog image fetches are flaky).
+  const { data: existingRows } = await admin
+    .from("amazon_products")
+    .select("sku, image_url")
+    .eq("organization_id", organizationId);
+  const existingImages = new Map(
+    (existingRows ?? []).map((r) => [r.sku as string, r.image_url as string | null])
+  );
 
   const now = new Date().toISOString();
   for (const item of summaries) {
@@ -308,7 +321,8 @@ export async function syncAmazonProducts(organizationId: string): Promise<void> 
         sku: sku.toUpperCase(),
         asin: item.asin ?? null,
         title: item.productName ?? null,
-        image_url: imageUrl,
+        image_url: imageUrl ?? existingImages.get(sku.toUpperCase()) ?? null,
+        fba_stock: item.totalQuantity ?? null,
         updated_at: now,
       },
       { onConflict: "organization_id,sku" }
