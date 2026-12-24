@@ -210,7 +210,11 @@ async function fetchFinanceWindow(
     return [day.totals, day.bySku[sku]];
   };
 
+  // Amazon allows 0.5 req/s with a burst of 30 here, so a long backfill
+  // exhausts the burst partway through. When that happens, wait out the
+  // token bucket and retry the same page instead of failing the sync.
   let nextToken: string | null = null;
+  let rateLimitWaits = 0;
   for (let page = 0; page < 60; page++) {
     const params = new URLSearchParams({ MaxResultsPerPage: "100" });
     if (nextToken) params.set("NextToken", nextToken);
@@ -222,6 +226,12 @@ async function fetchFinanceWindow(
       `https://sellingpartnerapi-na.amazon.com/finances/v0/financialEvents?${params}`,
       { headers: { "x-amz-access-token": token }, cache: "no-store" }
     );
+    if (res.status === 429 && rateLimitWaits < 14) {
+      rateLimitWaits++;
+      page--;
+      await new Promise((r) => setTimeout(r, 2500));
+      continue;
+    }
     if (!res.ok) throw new Error(`Amazon ${res.status}: ${(await res.text()).slice(0, 250)}`);
     const json = await res.json();
     aggregateEvents(json?.payload?.FinancialEvents, bucketFor);
@@ -349,10 +359,18 @@ async function fetchOrderedWindow(
       granularityTimeZone: "America/Vancouver",
     });
     if (sku) params.set("sku", sku);
-    const res = await fetch(
+    let res = await fetch(
       `https://sellingpartnerapi-na.amazon.com/sales/v1/orderMetrics?${params}`,
       { headers: { "x-amz-access-token": token }, cache: "no-store" }
     );
+    if (res.status === 429) {
+      // Rate limited — wait out the token bucket and retry once.
+      await new Promise((r) => setTimeout(r, 2500));
+      res = await fetch(
+        `https://sellingpartnerapi-na.amazon.com/sales/v1/orderMetrics?${params}`,
+        { headers: { "x-amz-access-token": token }, cache: "no-store" }
+      );
+    }
     if (!res.ok) throw new Error(`Amazon sales ${res.status}: ${(await res.text()).slice(0, 200)}`);
     const json = await res.json();
     for (const m of json?.payload ?? []) {
